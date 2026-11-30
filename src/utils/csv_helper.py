@@ -1,8 +1,24 @@
-import pandas as pd
+import io
 import os
+import re
+from decimal import Decimal, InvalidOperation
+
+import pandas as pd
+from unidecode import unidecode
+
+# Input columns that can hold an ISBN, best first (an ISBN-13 is what the stores search by)
+_ISBN_COLUMNS = {'isbn13': 0, 'isbn': 1, 'isbn10': 2}
+
+_SCIENTIFIC = re.compile(r'\d+(?:\.\d+)?[eE]\+?\d+')
+_TRAILING_ZEROS = re.compile(r'(\d+)\.0+')
 
 
 def load_books(file_path, mode='isbn'):
+    """Read the input CSV. Returns a list of dicts with the original columns untouched.
+
+    The ISBN is NOT copied to a new column: use `book_isbn(book)`, which picks the best
+    valid value of each row. This way the output keeps exactly the columns of the input.
+    """
     if not os.path.exists(file_path):
         print(f"Error: {file_path} not found.")
         return []
@@ -11,40 +27,65 @@ def load_books(file_path, mode='isbn'):
         df = _read_csv_any_encoding(file_path)
         df.columns = df.columns.str.strip()
 
-        books_list = []
-        
         if mode == 'isbn':
-            isbn_col = next((col for col in df.columns if 'isbn13' in col.lower() or col.lower() == 'isbn'), None)
-            
-            if not isbn_col:
+            if not any(_isbn_priority(col) is not None for col in df.columns):
                 print(f"Error: No column with 'ISBN' found in {file_path}")
                 return []
-            
-            df['Identifier'] = df[isbn_col].fillna('').astype(str)
-            df['Identifier'] = df['Identifier'].str.replace('=', '').str.replace('"', '').str.replace('-', '').str.strip()
-            
-            books_list = df.to_dict('records')
-            books_list = [b for b in books_list if b.get('Identifier')]
+            return _keep_searchable(df.to_dict('records'))
 
-        elif mode == 'text':
-            title_col = next((col for col in df.columns if col.lower() == 'title' or col.lower() == 'titulo'), None)
-            author_col = next((col for col in df.columns if col.lower() == 'author' or col.lower() == 'autor'), None)
+        if mode == 'text':
+            title_col = next((col for col in df.columns if _plain(col) in ('title', 'titulo')), None)
+            author_col = next((col for col in df.columns if _plain(col) in ('author', 'autor')), None)
 
             if not title_col or not author_col:
                 print(f"Error: Columns 'Title' and 'Author' required for text mode not found in {file_path}")
                 return []
-            
-            df = df.dropna(subset=[title_col, author_col])
-            
-            df = df.rename(columns={title_col: 'Title', author_col: 'Author'})
-            
-            books_list = df.to_dict('records')
 
-        return books_list
+            df = df.rename(columns={title_col: 'Title', author_col: 'Author'})
+            books = df.to_dict('records')
+            return [b for b in books if book_title(b) and book_author(b)]
+
+        return []
 
     except Exception as e:
         print(f"Error: {e}")
         return []
+
+
+def _keep_searchable(books):
+    """ISBN mode: keep rows with a valid ISBN, or with Title + Author (the search fallback can use those).
+    Says how many rows were dropped or have an invalid ISBN, instead of dropping them silently."""
+    kept, dropped, invalid = [], 0, []
+
+    for line, book in enumerate(books, start=2):  # line 1 is the header
+        isbn = book_isbn(book)
+        raw = _raw_isbn(book)
+
+        if raw and not isbn:
+            invalid.append(f"line {line}: {raw}")
+
+        if isbn or (book_title(book) and book_author(book)):
+            kept.append(book)
+        else:
+            dropped += 1
+
+    if invalid:
+        examples = "; ".join(invalid[:5]) + ("..." if len(invalid) > 5 else "")
+        print(f"Warning: {len(invalid)} row(s) with an invalid ISBN (bad checksum, wrong length or Excel "
+              f"scientific notation, e.g. 9.78E+12): {examples}")
+    if dropped:
+        print(f"Warning: {dropped} row(s) skipped: no valid ISBN and no Title + Author to search with.")
+
+    return kept
+
+
+def build_row(book, offer_row):
+    """One output row. A column of the input that has the same name as an output column
+    (Status, Price, Store...) is kept as 'Input <name>' instead of being overwritten."""
+    row = {(f"Input {key}" if key in offer_row else key): value for key, value in book.items()}
+    row.update(offer_row)
+    return row
+
 
 def save_results(data, output_path):
     try:
@@ -60,34 +101,125 @@ def save_results(data, output_path):
         print(f"Error: {e}")
         return False
 
+
 def _read_csv_any_encoding(file_path):
+    with open(file_path, 'rb') as f:
+        raw = f.read()
+
     for encoding in ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            return pd.read_csv(file_path, dtype=str, encoding=encoding)
+            text = raw.decode(encoding)
+            break
         except UnicodeDecodeError:
             continue
-    raise ValueError(f"Could not decode {file_path} with any known encoding.")
+    else:
+        raise ValueError(f"Could not decode {file_path} with any known encoding.")
 
-def _clean_isbn(value):
+    delimiter, text = _detect_delimiter(text)
+    # keep_default_na=False: empty cells stay '' and an author called "NA" is not turned into NaN
+    return pd.read_csv(io.StringIO(text), dtype=str, sep=delimiter, keep_default_na=False)
+
+
+def _detect_delimiter(text):
+    """Comma, semicolon (Excel in Portuguese) or tab, from the header line.
+    Also understands the 'sep=;' first line that Excel sometimes writes."""
+    first_line = text.split('\n', 1)[0].strip()
+
+    if first_line.lower().startswith('sep=') and len(first_line) == 5:
+        return first_line[4], text.split('\n', 1)[1] if '\n' in text else ''
+
+    counts = {d: first_line.count(d) for d in (',', ';', '\t')}
+    best = max(counts, key=counts.get)
+    return (best if counts[best] else ','), text
+
+
+# --- ISBN ---------------------------------------------------------------
+
+def normalize_isbn(value):
+    """Return a valid ISBN-13 (digits only) or '' if the value is not a valid ISBN.
+
+    Handles Goodreads' ="978..." wrapper, hyphens, ISBN-10 (converted to ISBN-13),
+    '9789896411886.0' and Excel scientific notation. The checksum is always verified,
+    so a number Excel already rounded (9.78990E+12) is rejected instead of searched.
+    """
     if not isinstance(value, str):
         return ''
-    return value.replace('=', '').replace('"', '').replace('-', '').strip()
+
+    s = re.sub(r'[\s"\'=\-]', '', value).upper()
+
+    if _SCIENTIFIC.fullmatch(s):
+        try:
+            s = str(int(Decimal(s)))
+        except (InvalidOperation, ValueError):
+            return ''
+    elif _TRAILING_ZEROS.fullmatch(s):
+        s = s.split('.')[0]
+
+    if re.fullmatch(r'\d{9}', s):  # ISBN-10 that lost its leading zero
+        s = '0' + s
+
+    if re.fullmatch(r'\d{9}[\dX]', s):
+        return _isbn10_to_isbn13(s)
+
+    if re.fullmatch(r'\d{13}', s) and _isbn13_check_digit(s[:12]) == s[12]:
+        return s
+
+    return ''
 
 
-def _first_text(book, names):
-    for key, value in book.items():
-        if key.lower() in names and isinstance(value, str) and value.strip():
+def _isbn13_check_digit(first12):
+    total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(first12))
+    return str((10 - total % 10) % 10)
+
+
+def _isbn10_to_isbn13(isbn10):
+    total = sum((10 if c == 'X' else int(c)) * (10 - i) for i, c in enumerate(isbn10))
+    if total % 11 != 0:
+        return ''
+    first12 = '978' + isbn10[:9]
+    return first12 + _isbn13_check_digit(first12)
+
+
+def _isbn_priority(column_name):
+    return _ISBN_COLUMNS.get(re.sub(r'[\s_\-]', '', column_name.lower()))
+
+
+def _isbn_columns(book):
+    """The ISBN columns of a row, best first (ISBN13, then ISBN, then ISBN10)."""
+    columns = [(_isbn_priority(key), key) for key in book if _isbn_priority(key) is not None]
+    return [key for _, key in sorted(columns)]
+
+
+def _raw_isbn(book):
+    """First non-empty ISBN cell as written in the file (for error messages)."""
+    for key in _isbn_columns(book):
+        value = book[key]
+        # ="" (an empty Goodreads cell) is empty, not an invalid ISBN
+        if isinstance(value, str) and re.sub(r'[\s"\'=]', '', value):
             return value.strip()
     return ''
 
 
 def book_isbn(book):
+    """Best valid ISBN-13 of a row: tries each ISBN column and returns the first one that validates."""
+    for key in _isbn_columns(book):
+        isbn = normalize_isbn(book[key])
+        if isbn:
+            return isbn
+    return ''
+
+
+# --- other fields -------------------------------------------------------
+
+def _plain(name):
+    """Column name without accents/case, so 'Título' matches 'titulo'."""
+    return unidecode(name).lower().strip()
+
+
+def _first_text(book, names):
     for key, value in book.items():
-        name = key.lower()
-        if name in ('identifier', 'isbn') or 'isbn13' in name:
-            isbn = _clean_isbn(value)
-            if isbn:
-                return isbn
+        if _plain(key) in names and isinstance(value, str) and value.strip():
+            return value.strip()
     return ''
 
 
@@ -97,3 +229,10 @@ def book_title(book):
 
 def book_author(book):
     return _first_text(book, ('author', 'autor'))
+
+
+def book_label(book, mode):
+    """What to show in the progress bar for this book."""
+    if mode == 'isbn':
+        return book_isbn(book) or book_title(book)
+    return book_title(book)

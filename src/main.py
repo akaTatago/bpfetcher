@@ -8,7 +8,7 @@ from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeRe
 from src.errors import BlockedError, ScraperError
 from src.models import BookOffer, Status
 from src.scrapers import SCRAPERS
-from src.utils.csv_helper import load_books, save_results, book_isbn, book_title, book_author
+from src.utils.csv_helper import load_books, save_results, build_row, book_isbn, book_title, book_author, book_label
 
 console = Console()
 
@@ -178,8 +178,7 @@ def main():
             with ThreadPoolExecutor(max_workers=max(len(fast_scrapers), 1)) as executor:
 
                 for book in books:
-                    label = book.get("Identifier" if args.mode == "isbn" else "Title", "")
-                    progress.update(task, description=f"[dodger_blue1]{escape(str(label))}")
+                    progress.update(task, description=f"[dodger_blue1]{escape(book_label(book, args.mode))}")
 
                     # Request-based scrapers run in worker threads, starting right away...
                     jobs = [executor.submit(run_store, s, book, args.mode, fallback) for s in fast_scrapers]
@@ -189,7 +188,7 @@ def main():
                     fast_offers = [o for job in jobs for o in job.result()]
 
                     # One row per offer found; a store with none gets a single row saying why
-                    results.extend({**book, **offer.to_row()} for offer in fast_offers + browser_offers)
+                    results.extend(build_row(book, offer.to_row()) for offer in fast_offers + browser_offers)
 
                     progress.advance(task)
 
