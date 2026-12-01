@@ -37,6 +37,21 @@ def _backoff(attempt, retry_after=None):
     time.sleep(delay)
 
 
+BLOCK_PAGE_TITLES = ("just a moment", "attention required", "access denied",
+                     "pardon our interruption", "robot check", "verify you are human")
+BLOCK_PAGE_MARKERS = ("captcha-delivery.com", "_cf_chl_opt")
+MAX_BLOCK_PAGE_SIZE = 20_000   # a challenge page is tiny; a real store page is much bigger
+
+
+def is_block_page(html, soup):
+    """True if an HTTP 200 response is really an anti-bot challenge (Cloudflare, DataDome, Imperva...),
+    so it is reported as 'Blocked' instead of being read as a book that does not exist."""
+    if len(html) > MAX_BLOCK_PAGE_SIZE:
+        return False
+    title = soup.title.get_text(strip=True).lower() if soup.title else ""
+    return title.startswith(BLOCK_PAGE_TITLES) or any(marker in html for marker in BLOCK_PAGE_MARKERS)
+
+
 def get_soup(url, cookies=None, headers=None):
     error = None
     retry_after = None
@@ -61,7 +76,10 @@ def get_soup(url, cookies=None, headers=None):
 
         status = response.status_code
         if status < 400:
-            return BeautifulSoup(response.text, "lxml"), response.url
+            soup = BeautifulSoup(response.text, "lxml")
+            if is_block_page(response.text, soup):
+                raise BlockedError(f"Anti-bot challenge page on {url}")
+            return soup, response.url
         if status in (404, 410):
             return None, None
         if status in (401, 403):
@@ -87,28 +105,53 @@ def has_text(element, needle):
 def normalize_isbn(isbn):
     return isbn.replace('-', '').strip()
 
-def normalize(text):
+def normalize(text, keep_subtitle=False):
+    """Lowercase, unaccented, punctuation-free version of a title or name, to compare or search with.
+
+    By default the text is cut at the subtitle ("Title: Subtitle", "Title - Subtitle",
+    "Title ou Other"), which is what we want for search queries. With keep_subtitle=True the
+    subtitle is kept, so two different books of the same series do not look the same.
+    Returns '' for empty text.
+    """
     if not text:
-        return None
-    
+        return ''
+
     text = re.sub(r'[\(\[].*?[\)\]]', '', text)
-    
-    for sep in (' -', ':', ' ou '):
-        if sep in text:
-            text = text[:text.find(sep)]
-            
+
+    if keep_subtitle:
+        text = re.sub(r'\s[-–—]\s|[:–—]', ' ', text)
+    else:
+        text = re.split(r'\s[-–—]|:|\sou\s', text, maxsplit=1)[0]
+
     text = unidecode(text.strip().lower())
-    return re.sub(r'[^\w\s]', '', text).strip()
+    text = re.sub(r'[^\w\s]', '', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
 
 def clean_price(element_or_text):
+    """Price as a float from '12,50 €', '12.50' or '1.234,56 €'. None if the text is not a price."""
     if not element_or_text:
         return None
 
     text = element_or_text if isinstance(element_or_text, str) else element_or_text.text
+    text = re.sub(r'€|EUR|\s', '', text, flags=re.IGNORECASE)
 
-    clean = text.replace("€", "").replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
+    if not re.fullmatch(r'-?[\d.,]+', text):
+        return None
+
+    if ',' in text and '.' in text:
+        # The last separator is the decimal one: 1.234,56 (PT) or 1,234.56 (EN)
+        if text.rfind(',') > text.rfind('.'):
+            text = text.replace('.', '').replace(',', '.')
+        else:
+            text = text.replace(',', '')
+    elif ',' in text:
+        text = text.replace(',', '.') if text.count(',') == 1 else text.replace(',', '')
+    elif re.fullmatch(r'-?\d{1,3}(\.\d{3})+', text):
+        text = text.replace('.', '')  # 1.234 -> thousands separator
+
     try:
-        return float(clean)
+        return float(text)
     except ValueError:
         return None
 
@@ -144,6 +187,14 @@ def parse_jsonld_product(soup):
             if "Product" in types or "Book" in types or "offers" in item:
                 return item
     return None
+
+def parse_jsonld_isbns(data):
+    """Every ISBN/GTIN written in a JSON-LD product block, as strings (may be empty)."""
+    values = []
+    for key in ("isbn", "gtin13", "gtin"):
+        value = data.get(key)
+        values.extend(value if isinstance(value, list) else [value])
+    return tuple(str(v) for v in values if v)
 
 #join author names
 def join_authors(names):

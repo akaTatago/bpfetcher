@@ -12,6 +12,14 @@ class BaseScraper(ABC):
 
     MAX_FAILURES_IN_A_ROW = 3      # blocked/unreachable this many books in a row -> store is disabled
 
+    # Words that, added to a title, only say which edition it is ("Dom Casmurro - Edição Especial")
+    EDITION_MARKERS = {
+        'edicao', 'volume', 'vol', 'bolso', 'capa', 'dura',
+        'ilustrada', 'especial', 'comemorativa', 'definitiva', 'integral', 'unico'
+    }
+    # Words that, in the found title only, point to another book of a series ("Livro 2", "Box")
+    SEQUEL_MARKERS = {'2', '3', '4', '5', 'ii', 'iii', 'iv', 'parte', 'pack', 'box', 'conjunto'}
+
     def __init__(self, store_name, base_url):
         self.store_name = store_name
         self.base_url = base_url
@@ -55,7 +63,8 @@ class BaseScraper(ABC):
         return self._parse_product_page(soup, final_url) if soup else None
 
     def search_by_text(self, title, author):
-        cards = []
+        """Try each query in turn; the first one that gives at least one VALID result wins.
+        A query whose cards are all different books does not stop the search."""
         for query in self._text_queries(title, author):
             soup, url = self._fetch(self._search_url(query))
             if not soup:
@@ -67,10 +76,14 @@ class BaseScraper(ABC):
                     return [offer]
                 continue
 
-            cards = self._find_cards(soup)
-            if cards:
-                break
+            results = self._match_cards(self._find_cards(soup), title, author)
+            if results:
+                return results
 
+        return []
+
+    def _match_cards(self, cards, title, author):
+        """The cards of a results page that really are the book we are looking for."""
         results = []
         unmatches = 0
         for card in cards:
@@ -99,10 +112,9 @@ class BaseScraper(ABC):
         pass
 
     def _validate_match(self, search_title, search_author, found_title, found_author):
-        n_title, n_author = normalize(search_title), normalize(search_author)
-        f_title, f_author = normalize(found_title), normalize(found_author)
+        n_author, f_author = normalize(search_author), normalize(found_author)
 
-        if not f_title or not f_author:
+        if not n_author or not f_author or not normalize(found_title, keep_subtitle=True):
             return False
 
         n_author_words = n_author.split()
@@ -116,24 +128,34 @@ class BaseScraper(ABC):
 
         raw_n_words = set(re.sub(r'[^\w\s]', ' ', unidecode(search_title.lower())).split())
         raw_f_words = set(re.sub(r'[^\w\s]', ' ', unidecode(found_title.lower())).split())
-        sequel_markers = {'2', '3', '4', '5', 'ii', 'iii', 'iv', 'parte', 'pack', 'box', 'conjunto'}
 
-        if any(w in sequel_markers and w not in raw_n_words for w in raw_f_words):
+        if any(w in self.SEQUEL_MARKERS and w not in raw_n_words for w in raw_f_words):
             return False
 
-        if n_title == f_title:
+        return self._same_title(search_title, found_title)
+
+    @classmethod
+    def _same_title(cls, search_title, found_title):
+        """Do both titles name the same book? Subtitles count: "Star Wars: Aftermath" is not
+        "Star Wars: Lords of the Sith", and "O Senhor dos Anéis" is not "O Senhor dos Anéis - A Irmandade do Anel"."""
+        n_full = normalize(search_title, keep_subtitle=True)
+        f_full = normalize(found_title, keep_subtitle=True)
+
+        if not n_full or not f_full:
+            return False
+
+        if n_full == f_full:
             return True
 
-        n_words = n_title.split()
-        f_words = f_title.split()
+        # We search "Title: Subtitle" and the store only shows "Title"
+        if f_full == normalize(search_title):
+            return True
+
+        # The store adds an edition note ("Edição Especial") or an alternative title ("... ou ...")
+        n_words, f_words = n_full.split(), f_full.split()
         if len(f_words) > len(n_words) and f_words[:len(n_words)] == n_words:
             extra_words = f_words[len(n_words):]
-            edition_markers = {
-                'edicao', 'volume', 'vol', 'bolso', 'capa', 'dura',
-                'ilustrada', 'especial', 'comemorativa', 'definitiva', 'integral', 'unico'
-            }
-            if any(w in edition_markers for w in extra_words):
-                return True
+            return extra_words[0] == 'ou' or any(w in cls.EDITION_MARKERS for w in extra_words)
 
         return False
 

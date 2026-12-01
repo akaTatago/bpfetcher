@@ -52,6 +52,8 @@ def create_scrapers(store_names, interactive=True):
 def _by_isbn(scraper, book):
     isbn = book_isbn(book)
     offer = scraper.scrape_by_isbn(isbn) if isbn else None
+    if offer and not offer.matches_isbn(isbn):
+        return []  # the store showed a different book from the one we asked for
     return [offer] if offer else []
 
 

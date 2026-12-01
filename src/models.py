@@ -2,7 +2,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from src.utils.scraping_helper import parse_authors, parse_offer, parse_int
+from src.utils.csv_helper import normalize_isbn as to_isbn13
+from src.utils.scraping_helper import parse_authors, parse_offer, parse_int, parse_jsonld_isbns
 
 
 class Status(str, Enum):
@@ -28,6 +29,13 @@ class BookOffer:
     on_sale: bool = False
     status: Status = Status.UNAVAILABLE
     link: str = ""
+    isbns_found: tuple = ()   # ISBNs the store page declares; only used to check it is the book we asked for
+
+    def matches_isbn(self, isbn):
+        """False only when the page shows a valid ISBN that is not the one we asked for.
+        Pages with no ISBN (or one we cannot read) get the benefit of the doubt."""
+        found = {to_isbn13(value) for value in self.isbns_found} - {''}
+        return not found or isbn in found
 
     #placeholder row for not returned books
     @classmethod
@@ -45,6 +53,7 @@ class BookOffer:
             price=price,
             pages=parse_int(data.get("numberOfPages")),
             link=link,
+            isbns_found=parse_jsonld_isbns(data),
         )
 
     @classmethod
