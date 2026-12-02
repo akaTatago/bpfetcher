@@ -27,6 +27,9 @@ dependencies = [
     "rich",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest"]
+
 [project.scripts]
 bpfetcher = "bpfetcher.main:main"
 
@@ -35,3 +38,8 @@ Repository = "https://github.com/akaTatago/BPFetcher"
 
 [tool.setuptools.packages.find]
 include = ["bpfetcher*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = ["live: hits the real stores over the network (run with: pytest -m live)"]

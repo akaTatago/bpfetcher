@@ -10,3 +10,4 @@ dist/
 data/*.csv
 *.log
 .fnac_browser_profile/
+.pytest_cache/

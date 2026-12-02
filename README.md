@@ -16,7 +16,8 @@ Scrapes book prices and availability from **Wook**, **Bertrand**, **Fnac** and *
 [Usage](#usage) •
 [Output](#output) •
 [How it works](#how-it-works) •
-[Architecture](#architecture)
+[Architecture](#architecture) •
+[Development](#development)
 
 </div>
 
@@ -147,23 +148,46 @@ There is **one row per store per book**. In text mode a store can return several
 BPFetcher/
 ├── pyproject.toml
 ├── input.csv                  # Example input
-└── bpfetcher/
-    ├── __main__.py            # python -m bpfetcher
-    ├── main.py                # CLI entry point
-    ├── models.py              # BookOffer, Status
-    ├── errors.py              # BlockedError, NetworkError
-    ├── scrapers/
-    │   ├── base_scraper.py    # Shared search flow (template method)
-    │   ├── wook.py
-    │   ├── bertrand.py
-    │   ├── fnac.py            # Browser-based (patchright)
-    │   └── almedina.py
-    └── utils/
-        ├── scraping_helper.py # HTTP with retries, parsing helpers
-        └── csv_helper.py      # CSV loading/saving, ISBN validation
+├── bpfetcher/
+│   ├── __main__.py            # python -m bpfetcher
+│   ├── main.py                # CLI entry point
+│   ├── models.py              # BookOffer, Status
+│   ├── errors.py              # BlockedError, NetworkError
+│   ├── scrapers/
+│   │   ├── base_scraper.py    # Shared search flow (template method)
+│   │   ├── wook.py
+│   │   ├── bertrand.py
+│   │   ├── fnac.py            # Browser-based (patchright)
+│   │   └── almedina.py
+│   └── utils/
+│       ├── scraping_helper.py # HTTP with retries, parsing helpers
+│       └── csv_helper.py      # CSV loading/saving, ISBN validation
+├── tests/
+│   ├── fixtures/              # Saved store pages (product, results, no results)
+│   └── test_*.py
+└── .github/workflows/         # Tests (Python 3.10-3.13) and weekly live check
 ```
 
 To add a store, subclass `BaseScraper`, implement its hooks (URLs and HTML selectors) and register it in `bpfetcher/scrapers/__init__.py`.
+
+<br />
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The tests run offline: each store's parser is tested against saved pages in `tests/fixtures/<store>/`. When a store changes its HTML, save a fresh copy of the real page over the fixture and fix the parser until the tests pass again.
+
+To check the real stores (needs internet, skipped by default):
+
+```bash
+pytest -m live
+```
+
+GitHub Actions runs the tests on Python 3.10-3.13 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML or blocked the runner's IP.
 
 <br />
 
