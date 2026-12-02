@@ -5,12 +5,12 @@ import urllib.parse
 from bs4 import BeautifulSoup
 from patchright.sync_api import sync_playwright
 from .base_scraper import BaseScraper
-from src.models import BookOffer, Status
-from src.utils.scraping_helper import (
+from bpfetcher.models import BookOffer, Status
+from bpfetcher.utils.scraping_helper import (
     clean_text, clean_price, normalize_isbn,
     is_available, join_authors, parse_jsonld_product, parse_offer, parse_int
 )
-from src.errors import BlockedError, NetworkError, ScraperError
+from bpfetcher.errors import BlockedError, NetworkError, ScraperError
 
 RESTRICTED_TEXTS = ("O acesso está temporariamente restrito", "Access is temporarily restricted")
 

@@ -45,7 +45,7 @@ Run it:
 ```bash
 bpfetcher input.csv --output results.csv
 # or, without installing the command:
-python -m src.main input.csv --output results.csv
+python -m bpfetcher input.csv --output results.csv
 ```
 
 <br />
@@ -68,13 +68,20 @@ bpfetcher [--mode {isbn,text}] [--stores STORE [STORE ...]] [--output FILE]
 
 ### Input CSV
 
-**ISBN mode** needs a column named `ISBN13` (or `ISBN`):
+**ISBN mode** needs a column named `ISBN13`, `ISBN` or `ISBN10`:
 
 | ISBN13        | Title                  | Author        |
 |---------------|------------------------|---------------|
 | 9780316769174 | The Catcher in the Rye | J.D. Salinger |
 
-**Text mode** needs `Title` and `Author` columns (`Titulo` and `Autor` also work).
+**Text mode** needs `Title` and `Author` columns (`Titulo` and `Autor` also work, with or without accents).
+
+How the file is read:
+
+- **ISBN per row**: for each book the best valid value is used (`ISBN13`, then `ISBN`, then `ISBN10`), so a row with an empty `ISBN` and a filled `ISBN13` is not lost. Goodreads exports work as they are.
+- **ISBN validation**: the checksum is verified. ISBN-10 is converted to ISBN-13, and hyphens, the `="978..."` wrapper and `.0` endings are accepted. A value that Excel already rounded (e.g. `9.78990E+12`) is rejected with a warning, because the original number is lost.
+- **Separator**: comma, semicolon (Excel in Portuguese) and tab are detected automatically.
+- **Rows that cannot be searched** are reported with a warning (with the line number) instead of being dropped silently. A row without a valid ISBN is still searched by title + author if it has them.
 
 Any other columns are kept and copied to the output. If the CSV has both an ISBN and a title + author, BPFetcher uses the other one as a fallback when the first finds nothing.
 
@@ -105,6 +112,8 @@ A CSV with your input columns followed by:
 | `On Sale`      | `Yes` if the price is discounted                         |
 | `Link`         | Link to the book on the store                            |
 
+If your input already has a column with one of these names (for example `Status` or `Price`), it is kept as `Input Status`, `Input Price`, etc., so your data is never overwritten.
+
 There is **one row per store per book**. In text mode a store can return several rows for the same book (one per matching edition).
 
 | Status        | Meaning                                                              |
@@ -112,7 +121,7 @@ There is **one row per store per book**. In text mode a store can return several
 | `Available`   | Found and can be bought                                              |
 | `Unavailable` | Found but out of stock                                               |
 | `Not found`   | The store was read correctly and does not list the book              |
-| `Blocked`     | The store refused the request (HTTP 403/429, CAPTCHA, IP block)      |
+| `Blocked`     | The store refused the request (HTTP 403/429, CAPTCHA, anti-bot page) |
 | `Error`       | Network failure, timeout or unexpected error                         |
 | `Skipped`     | Store disabled after 3 failed books in a row                         |
 
@@ -125,7 +134,9 @@ There is **one row per store per book**. In text mode a store can return several
 - **Request-based stores** (Wook, Bertrand, Almedina) use `curl-cffi` with browser impersonation and run concurrently, with a randomized delay between requests to the same domain.
 - **Fnac** has anti-bot protection (DataDome), so it is driven with a real browser through `patchright`. The browser window opens visibly; if a CAPTCHA or IP block appears you are asked to solve it, unless you pass `--no-interactive`. Its session is stored in `.fnac_browser_profile/`.
 - **Retries**: network errors, HTTP 5xx and 429 are retried up to 2 times with exponential backoff (and `Retry-After` is respected). 403 is not retried.
-- **Smart matching**: results are validated with normalized titles and authors, so sequels, box sets and unrelated books are discarded.
+- **Block detection**: an anti-bot challenge page (Cloudflare, DataDome, Imperva...) returned with HTTP 200 is reported as `Blocked`, not as a book that does not exist.
+- **Smart matching**: results are validated with normalized titles and authors. Subtitles count, so a different book of the same series, sequels and box sets are discarded, while edition notes ("Edição Especial") and a missing subtitle are accepted. If a text search query finds only different books, the next query is tried.
+- **ISBN check**: in ISBN mode, if the store page declares an ISBN that is not the one you asked for, the result is discarded.
 - **Fallbacks**: if the ISBN finds nothing, title + author is tried (and vice versa); a store that fails repeatedly is skipped for the rest of the run.
 
 <br />
@@ -136,7 +147,8 @@ There is **one row per store per book**. In text mode a store can return several
 BPFetcher/
 ├── pyproject.toml
 ├── input.csv                  # Example input
-└── src/
+└── bpfetcher/
+    ├── __main__.py            # python -m bpfetcher
     ├── main.py                # CLI entry point
     ├── models.py              # BookOffer, Status
     ├── errors.py              # BlockedError, NetworkError
@@ -148,10 +160,10 @@ BPFetcher/
     │   └── almedina.py
     └── utils/
         ├── scraping_helper.py # HTTP with retries, parsing helpers
-        └── csv_helper.py      # CSV loading/saving
+        └── csv_helper.py      # CSV loading/saving, ISBN validation
 ```
 
-To add a store, subclass `BaseScraper`, implement its hooks (URLs and HTML selectors) and register it in `src/scrapers/__init__.py`.
+To add a store, subclass `BaseScraper`, implement its hooks (URLs and HTML selectors) and register it in `bpfetcher/scrapers/__init__.py`.
 
 <br />
 

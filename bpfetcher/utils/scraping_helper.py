@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from urllib.parse import urlparse
-from src.errors import BlockedError, NetworkError
+from bpfetcher.errors import BlockedError, NetworkError
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests

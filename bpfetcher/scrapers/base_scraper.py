@@ -2,7 +2,7 @@ import re
 from abc import ABC, abstractmethod
 from urllib.parse import urljoin
 from unidecode import unidecode
-from src.utils.scraping_helper import get_soup, normalize
+from bpfetcher.utils.scraping_helper import get_soup, normalize
 
 
 class BaseScraper(ABC):

@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from src.utils.csv_helper import normalize_isbn as to_isbn13
-from src.utils.scraping_helper import parse_authors, parse_offer, parse_int, parse_jsonld_isbns
+from bpfetcher.utils.csv_helper import normalize_isbn as to_isbn13
+from bpfetcher.utils.scraping_helper import parse_authors, parse_offer, parse_int, parse_jsonld_isbns
 
 
 class Status(str, Enum):

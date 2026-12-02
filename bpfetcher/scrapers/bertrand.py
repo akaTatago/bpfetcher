@@ -1,7 +1,7 @@
 import urllib.parse
 from .base_scraper import BaseScraper
-from src.models import BookOffer, Status
-from src.utils.scraping_helper import (
+from bpfetcher.models import BookOffer, Status
+from bpfetcher.utils.scraping_helper import (
     clean_text, clean_price, normalize_isbn,
     has_text, join_authors, parse_jsonld_product
 )

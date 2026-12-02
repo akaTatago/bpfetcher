@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -28,10 +28,10 @@ dependencies = [
 ]
 
 [project.scripts]
-bpfetcher = "src.main:main"
+bpfetcher = "bpfetcher.main:main"
 
 [project.urls]
 Repository = "https://github.com/akaTatago/BPFetcher"
 
 [tool.setuptools.packages.find]
-include = ["src*"]
+include = ["bpfetcher*"]

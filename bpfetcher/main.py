@@ -5,16 +5,16 @@ from rich.console import Console
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeRemainingColumn
 
-from src.errors import BlockedError, ScraperError
-from src.models import BookOffer, Status
-from src.scrapers import SCRAPERS
-from src.utils.csv_helper import load_books, save_results, build_row, book_isbn, book_title, book_author, book_label
+from bpfetcher.errors import BlockedError, ScraperError
+from bpfetcher.models import BookOffer, Status
+from bpfetcher.scrapers import SCRAPERS
+from bpfetcher.utils.csv_helper import load_books, save_results, build_row, book_isbn, book_title, book_author, book_label
 
 console = Console()
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='BPFetcher - Price comparison helper')
+    parser = argparse.ArgumentParser(prog='bpfetcher', description='BPFetcher - Price comparison helper')
 
     parser.add_argument('--output', type=str, default='data/results.csv', help='CSV output file path')
 
