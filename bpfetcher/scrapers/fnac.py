@@ -129,13 +129,12 @@ class FnacScraper(BaseScraper):
         if offer:
             return offer
 
-        # ...otherwise follow the first result
-        card = soup.find("article", class_="Article-itemGroup")
-        title_link = card.find("a", class_="Article-title") if card else None
-        if not title_link or not title_link.get("href"):
+        # ...otherwise follow the first real result: not a marketplace listing, not a sub-card
+        href = next((link for link in map(self._card_link, self._find_cards(soup)) if link), "")
+        if not href:
             return None
 
-        soup, final_url = self._fetch(self.absolute_url(title_link["href"]))
+        soup, final_url = self._fetch(self.absolute_url(href))
         if not soup or self._is_marketplace(final_url):
             return None
         return self._parse_product_page(soup, final_url)
@@ -183,14 +182,16 @@ class FnacScraper(BaseScraper):
         title_tag = card.find("a", class_="Article-title")
         return title_tag.get("href", "") if title_tag else ""
 
+    @staticmethod
+    def _is_sub_card(card):
+        # Sub-cards hang from a product: its ebook version (subPE) and the hidden second-hand
+        # offers of other sellers (subPT). They are not books of their own.
+        return any(name.startswith("Article-itemGroup--sub") for name in card.get("class", []))
+
     def _find_cards(self, soup):
         cards = soup.find_all("article", class_="Article-itemGroup")
-        # Skip ebook sub-cards ("Versão ebook em ...") and marketplace (third-party seller) listings
-        return [
-            c for c in cards
-            if "Article-itemGroup--subPE" not in c.get("class", [])
-            and not self._is_marketplace(self._card_link(c))
-        ]
+        # Skip sub-cards and marketplace (third-party seller) listings
+        return [c for c in cards if not self._is_sub_card(c) and not self._is_marketplace(self._card_link(c))]
 
     @staticmethod
     def _card_price(card):

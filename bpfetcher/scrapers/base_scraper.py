@@ -155,6 +155,9 @@ class BaseScraper(ABC):
         n_words, f_words = n_full.split(), f_full.split()
         if len(f_words) > len(n_words) and f_words[:len(n_words)] == n_words:
             extra_words = f_words[len(n_words):]
+            # "Title - Livro 1": some stores spell out that it is the first book of a series
+            if extra_words == ['livro', '1']:
+                return True
             return extra_words[0] == 'ou' or any(w in cls.EDITION_MARKERS for w in extra_words)
 
         return False

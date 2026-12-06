@@ -29,12 +29,23 @@ class WookScraper(BaseScraper):
     def _search_url(self, query):
         return f"{self.base_url}/pesquisa?keyword={urllib.parse.quote(query)}"
 
-    def _find_cards(self, soup):
+    @staticmethod
+    def _all_cards(soup):
         return soup.find_all("li", class_="product d-flex")
+
+    @staticmethod
+    def _card_link(card):
+        title_area = card.find("div", class_="title")
+        link_tag = title_area.find("a", href=True) if title_area else None
+        return link_tag["href"] if link_tag else ""
+
+    def _find_cards(self, soup):
+        # Wook lists ebooks (/ebook/...) among the books: another product, with another price
+        return [c for c in self._all_cards(soup) if "/ebook/" not in self._card_link(c)]
 
     def _is_product_page(self, soup):
         # With a single result Wook goes straight to the product page
-        return not self._find_cards(soup)
+        return not self._all_cards(soup)
 
     def _parse_card(self, card):
         title_area = card.find("div", class_="title")

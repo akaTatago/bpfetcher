@@ -48,6 +48,11 @@ MATCHES = [
     ("Alvorada Vermelha", "Pierce Brown", "Alvorada Vermelha 2", "Pierce Brown", False),
     ("Alvorada Vermelha", "Pierce Brown", "Alvorada Vermelha - Pack", "Pierce Brown", False),
     ("Alvorada Vermelha", "Pierce Brown", "Alvorada Vermelha - Edição Especial Box", "Pierce Brown", False),
+    ("Alvorada Vermelha", "Pierce Brown", "Alvorada Vermelha - Livro 1", "Pierce Brown", True),
+    ("Alvorada Vermelha", "Pierce Brown", "Alvorada Vermelha - Livro 2", "Pierce Brown", False),
+    ("Harry Potter", "J.K. Rowling", "Harry Potter - Livro 1", "J.K. Rowling", True),
+    ("Harry Potter", "J.K. Rowling", "Harry Potter e a Câmara Secreta - Livro 2", "J.K. Rowling", False),
+    ("O Homem", "Autor X", "O Homem que Escreveu um Livro", "Autor X", False),
     ("A Natureza da Mordida", "Carla Madeira", "A Natureza da Mordida", "Outra Pessoa", False),
     ("A Natureza da Mordida", "Carla Madeira", "A Natureza da Mordida", "", False),
     ("Living A Sustainable Lifestyle For Our Children'S Children", "Willow Lisa Houser",
@@ -60,6 +65,25 @@ def test_validate_match(search_title, search_author, found_title, found_author, 
     scraper = Scraper()
 
     assert scraper._validate_match(search_title, search_author, found_title, found_author) is expected
+
+
+# Titles as the real stores write them that the rules reject today (found in the real fixtures).
+# strict=True: when a fix makes one of these pass, the test fails until its xfail mark is removed.
+KNOWN_GAPS = [
+    pytest.param(
+        "O Filho Dourado", "Pierce Brown", "O Filho Dourado - Alvorada Vermelha - Livro 2", "Pierce Brown",
+        marks=pytest.mark.xfail(strict=True, reason="Almedina adds '- <series> - Livro 2': the '2' is read as "
+                                                    "a sequel marker although it is the book we asked for"),
+        id="almedina-series-and-number",
+    ),
+]
+
+
+@pytest.mark.parametrize("search_title, search_author, found_title, found_author", KNOWN_GAPS)
+def test_known_gaps_in_the_matching_rules(search_title, search_author, found_title, found_author):
+    scraper = Scraper()
+
+    assert scraper._validate_match(search_title, search_author, found_title, found_author)
 
 
 def test_author_may_be_written_partially_or_reversed_in_words():

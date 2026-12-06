@@ -1,26 +1,37 @@
-"""Offline tests of each store's parser, against saved pages (tests/fixtures/<store>/).
+"""Offline tests of each store's parser, against saved REAL pages (tests/fixtures/<store>/).
 
 Every store has three pages: a product page, a list of results and a search without results.
-When a store changes its HTML, replace the fixture with a fresh copy of the real page and fix
-the parser until these tests pass again.
+When a store changes its HTML, replace the fixture with a fresh copy of the real page, run
+`python tools/inspect_fixtures.py` to see what the parser extracts, and fix the parser (or these
+values) until the tests pass again.
+
+A few tests start with an `assert tag` on a piece of the real page ("probes"): they change that
+piece to its "out of stock" form. If the store ever drops that element, the message says which
+selector to look for again.
 """
+import pytest
+
 from bpfetcher.models import Status
 
 from conftest import ISBN, make_soup
 
-EXAMPLE_BOOK = ("O Livro de Exemplo", "Ana Exemplo")
+# The ISBN of the book in each product fixture (Bertrand's is the shared test ISBN)
+WOOK_ISBN = "9789722378291"
+BERTRAND_ISBN = ISBN
+ALMEDINA_ISBN = "9789722378291"
+FNAC_ISBN = "9789897832550"
 
 
-# ================================================================== Wook
+# ================================================================== Wook  (Alvorada Vermelha, Pierce Brown)
 
 def test_wook_product_page(wook, fixture_soup):
     offer = wook._parse_product_page(fixture_soup("wook", "product"), "https://www.wook.pt/livro/x")
 
-    assert (offer.title_found, offer.author_found) == EXAMPLE_BOOK
-    assert offer.price == 12.5 and offer.pages == 312
+    assert (offer.title_found, offer.author_found) == ("Alvorada Vermelha", "Pierce Brown")
+    assert offer.price == 16.72 and offer.pages == 400
     assert offer.on_sale is True
     assert offer.status is Status.AVAILABLE
-    assert offer.isbns_found == (ISBN,)
+    assert offer.isbns_found == (WOOK_ISBN,)
     assert offer.link == "https://www.wook.pt/livro/x"
 
 
@@ -33,13 +44,27 @@ def test_wook_product_page_without_price_box_is_unavailable(wook, fixture_html):
 
 def test_wook_results(wook, fixture_soup):
     cards = wook._find_cards(fixture_soup("wook", "results"))
-    first, second = (wook._parse_card(c) for c in cards)
+    offers = [wook._parse_card(c) for c in cards]
 
-    assert len(cards) == 2
-    assert (first.title_found, first.author_found) == EXAMPLE_BOOK
-    assert first.price == 12.5 and first.on_sale is True and first.status is Status.AVAILABLE
-    assert first.link == "https://www.wook.pt/livro/o-livro-de-exemplo/111"
-    assert second.title_found == "Outro Livro" and second.price == 9.99 and second.on_sale is False
+    assert len(cards) == 4                      # the page has 6: two of them are ebooks
+    assert [o.title_found for o in offers] == [
+        "Alvorada Vermelha", "A Estrela do Amanhecer", "O Filho Dourado", "Alvorada Vermelha",
+    ]
+    assert all("/ebook/" not in o.link for o in offers)
+    first, filho = offers[0], offers[2]
+    assert first.author_found == "Pierce Brown"
+    assert first.price == 16.72 and first.on_sale is True and first.status is Status.AVAILABLE
+    assert first.link == "https://www.wook.pt/livro/alvorada-vermelha-pierce-brown/32925343"
+    assert filho.price == 14.5 and filho.on_sale is False
+
+
+def test_wook_card_without_a_price_is_unavailable(wook, fixture_soup):
+    card = wook._find_cards(fixture_soup("wook", "results"))[0]
+    card.find("span", class_="pvp").decompose()
+
+    offer = wook._parse_card(card)
+
+    assert offer.price is None and offer.status is Status.UNAVAILABLE
 
 
 def test_wook_search_without_results(wook, fixture_soup):
@@ -52,49 +77,81 @@ def test_wook_search_without_results(wook, fixture_soup):
 def test_wook_isbn_search_goes_straight_to_the_product(wook, serve, fixture_html):
     serve(wook, {"/pesquisa?keyword=": fixture_html("wook", "product")})
 
-    offer = wook.scrape_by_isbn(ISBN)
+    offer = wook.scrape_by_isbn(WOOK_ISBN)
 
-    assert offer.title_found == EXAMPLE_BOOK[0]
-    assert wook.requested == [f"https://www.wook.pt/pesquisa?keyword={ISBN}"]
+    assert offer.title_found == "Alvorada Vermelha"
+    assert wook.requested == [f"https://www.wook.pt/pesquisa?keyword={WOOK_ISBN}"]
 
 
-def test_wook_text_search_keeps_only_the_right_book(wook, serve, fixture_html):
+def test_wook_text_search_finds_the_right_book(wook, serve, fixture_html):
     serve(wook, {"/pesquisa": fixture_html("wook", "results")})
 
-    offers = wook.search_by_text(*EXAMPLE_BOOK)
+    offers = wook.search_by_text("Alvorada Vermelha", "Pierce Brown")
 
-    assert [o.title_found for o in offers] == ["O Livro de Exemplo"]
+    assert {o.title_found for o in offers} == {"Alvorada Vermelha"}     # not the sequels
+    assert 16.72 in [o.price for o in offers]
+
+
+def test_wook_text_search_skips_ebooks(wook, serve, fixture_html):
+    serve(wook, {"/pesquisa": fixture_html("wook", "results")})
+
+    offers = wook.search_by_text("Alvorada Vermelha", "Pierce Brown")
+
+    # the paper book and the 45.70 EUR edition, but not the 10.39 EUR ebook
+    assert [o.price for o in offers] == [16.72, 45.7]
+    assert all("/ebook/" not in o.link for o in offers)
+
+
+WOOK_ONLY_EBOOKS = """
+<html><body><ul>
+  <li class="product d-flex">
+    <div class="title"><a href="/ebook/alvorada-vermelha-brown-pierce/16286099"><span class="font-bold">Alvorada Vermelha</span></a></div>
+    <div class="authors"><a href="/autor/pierce-brown">Pierce Brown</a></div>
+    <span class="pvp"><span class="font-bold">10,39 €</span></span>
+  </li>
+</ul></body></html>
+"""
+
+
+def test_wook_results_with_only_ebooks_are_not_mistaken_for_a_product_page(wook, serve):
+    serve(wook, {"/pesquisa": WOOK_ONLY_EBOOKS})
+
+    assert wook._is_product_page(make_soup(WOOK_ONLY_EBOOKS)) is False
+    assert wook.search_by_text("Alvorada Vermelha", "Pierce Brown") == []
 
 
 def test_wook_text_search_finds_nothing(wook, serve, fixture_html):
     serve(wook, {"/pesquisa": fixture_html("wook", "no_results")})
 
-    assert wook.search_by_text(*EXAMPLE_BOOK) == []
+    assert wook.search_by_text("Alvorada Vermelha", "Pierce Brown") == []
 
 
 def test_wook_text_search_landing_on_a_product_page(wook, serve, fixture_html):
     serve(wook, {"/pesquisa": fixture_html("wook", "product")})
 
-    offers = wook.search_by_text(*EXAMPLE_BOOK)
+    offers = wook.search_by_text("Alvorada Vermelha", "Pierce Brown")
 
-    assert [o.title_found for o in offers] == ["O Livro de Exemplo"]
+    assert [o.title_found for o in offers] == ["Alvorada Vermelha"]
 
 
-# ================================================================== Bertrand
+# ================================================================== Bertrand  (Meridiano de Sangue, Cormac McCarthy)
 
 def test_bertrand_product_page(bertrand, fixture_soup):
     offer = bertrand._parse_product_page(fixture_soup("bertrand", "product"), "https://www.bertrand.pt/livro/x")
 
-    assert (offer.title_found, offer.author_found) == EXAMPLE_BOOK
-    assert offer.price == 12.5 and offer.pages == 312
+    assert (offer.title_found, offer.author_found) == ("Meridiano de Sangue", "Cormac McCarthy")
+    assert offer.price == 16.0 and offer.pages == 352
     assert offer.on_sale is True and offer.status is Status.AVAILABLE
-    assert offer.isbns_found == (ISBN,)
+    assert offer.isbns_found == (BERTRAND_ISBN,)
 
 
-def test_bertrand_product_page_sold_out(bertrand, fixture_html):
-    html = fixture_html("bertrand", "product").replace("Disponível", "Esgotado")
+def test_bertrand_product_page_sold_out(bertrand, fixture_soup):
+    soup = fixture_soup("bertrand", "product")
+    stock = soup.find("span", class_="availability")
+    assert stock, "no <span class='availability'> in the real page: the stock detection needs a new selector"
+    stock.string = "Esgotado"
 
-    offer = bertrand._parse_product_page(make_soup(html), "https://www.bertrand.pt/livro/x")
+    offer = bertrand._parse_product_page(soup, "https://www.bertrand.pt/livro/x")
 
     assert offer.status is Status.UNAVAILABLE
 
@@ -104,10 +161,11 @@ def test_bertrand_results(bertrand, fixture_soup):
     first, second = (bertrand._parse_card(c) for c in cards)
 
     assert len(cards) == 2
-    assert (first.title_found, first.author_found) == EXAMPLE_BOOK
-    assert first.price == 12.5 and first.on_sale is True and first.status is Status.AVAILABLE
-    assert first.link == "https://www.bertrand.pt/livro/o-livro-de-exemplo/111"
-    assert second.status is Status.UNAVAILABLE and second.on_sale is False
+    assert (first.title_found, first.author_found) == ("Meridiano de Sangue", "Cormac McCarthy")
+    assert first.price == 16.0 and first.on_sale is True and first.status is Status.AVAILABLE
+    assert first.link == "https://www.bertrand.pt/livro/meridiano-de-sangue-cormac-mccarthy/10017507"
+    assert second.title_found == "Meridiano de Sangue ou o Crepúsculo Vermelho no Oeste"
+    assert second.price == 16.15 and second.on_sale is True and second.status is Status.UNAVAILABLE
 
 
 def test_bertrand_search_without_results(bertrand, fixture_soup):
@@ -120,39 +178,54 @@ def test_bertrand_isbn_search_follows_the_first_result(bertrand, serve, fixture_
         "/livro/": fixture_html("bertrand", "product"),
     })
 
-    offer = bertrand.scrape_by_isbn(ISBN)
+    offer = bertrand.scrape_by_isbn(BERTRAND_ISBN)
 
-    assert offer.title_found == EXAMPLE_BOOK[0]
+    assert offer.title_found == "Meridiano de Sangue"
     assert bertrand.requested == [
-        f"https://www.bertrand.pt/pesquisa/{ISBN}",
-        "https://www.bertrand.pt/livro/o-livro-de-exemplo/111",
+        f"https://www.bertrand.pt/pesquisa/{BERTRAND_ISBN}",
+        "https://www.bertrand.pt/livro/meridiano-de-sangue-cormac-mccarthy/10017507",
     ]
 
 
 def test_bertrand_isbn_search_without_results(bertrand, serve, fixture_html):
     serve(bertrand, {"/pesquisa/": fixture_html("bertrand", "no_results")})
 
-    assert bertrand.scrape_by_isbn(ISBN) is None
+    assert bertrand.scrape_by_isbn(BERTRAND_ISBN) is None
 
 
 def test_bertrand_text_search(bertrand, serve, fixture_html):
     serve(bertrand, {"/pesquisa/": fixture_html("bertrand", "results")})
 
-    offers = bertrand.search_by_text(*EXAMPLE_BOOK)
+    offers = bertrand.search_by_text("Meridiano de Sangue", "Cormac McCarthy")
 
-    assert [o.title_found for o in offers] == ["O Livro de Exemplo"]
-    assert bertrand.requested[0].startswith("https://www.bertrand.pt/pesquisa/o+livro")   # spaces are '+'
+    # the plain title and the same book with an alternative title ("... ou ...")
+    assert [o.title_found for o in offers] == [
+        "Meridiano de Sangue", "Meridiano de Sangue ou o Crepúsculo Vermelho no Oeste",
+    ]
+    assert bertrand.requested[0].startswith("https://www.bertrand.pt/pesquisa/meridiano+de+sangue")   # spaces are '+'
 
 
-# ================================================================== Almedina
+# ================================================================== Almedina  (Alvorada Vermelha - Livro 1, Pierce Brown)
 
 def test_almedina_product_page(almedina, fixture_soup):
     offer = almedina._parse_product_page(fixture_soup("almedina", "product"), "https://www.almedina.net/x.html")
 
-    assert (offer.title_found, offer.author_found) == EXAMPLE_BOOK
-    assert offer.price == 12.5 and offer.pages == 312       # pages come from the details table
+    assert (offer.title_found, offer.author_found) == ("Alvorada Vermelha - Livro 1", "Pierce Brown")
+    assert offer.price == 18.82 and offer.pages == 400       # pages come from the details table
     assert offer.on_sale is True and offer.status is Status.AVAILABLE
-    assert offer.isbns_found == (ISBN,)
+    assert offer.isbns_found == (ALMEDINA_ISBN,)
+
+
+def test_almedina_product_page_out_of_stock(almedina, fixture_soup):
+    soup = fixture_soup("almedina", "product")
+    main = soup.find("div", class_="product-info-main")
+    stock = main.find("div", class_="availability") if main else None
+    assert stock, "no <div class='availability'> in the real page: the stock detection needs a new selector"
+    stock.string = "Indisponível"
+
+    offer = almedina._parse_product_page(soup, "https://www.almedina.net/x.html")
+
+    assert offer.status is Status.UNAVAILABLE
 
 
 def test_almedina_tells_product_pages_from_results_pages(almedina, fixture_soup):
@@ -163,54 +236,127 @@ def test_almedina_tells_product_pages_from_results_pages(almedina, fixture_soup)
 
 def test_almedina_results(almedina, fixture_soup):
     cards = almedina._find_cards(fixture_soup("almedina", "results"))
-    first, second = (almedina._parse_card(c) for c in cards)
+    offers = [almedina._parse_card(c) for c in cards]
 
-    assert len(cards) == 2
-    assert (first.title_found, first.author_found) == EXAMPLE_BOOK
-    assert first.price == 12.5 and first.on_sale is True and first.status is Status.AVAILABLE
-    assert first.link == "https://www.almedina.net/o-livro-de-exemplo.html"
-    assert second.price == 9.99 and second.status is Status.UNAVAILABLE and second.on_sale is False
+    assert len(cards) == 3
+    assert [o.title_found for o in offers] == [
+        "A Estrela do Amanhecer - Alvorada Vermelha - Livro 3",
+        "Alvorada Vermelha - Livro 1",
+        "O Filho Dourado - Alvorada Vermelha - Livro 2",
+    ]
+    assert {o.author_found for o in offers} == {"Pierce Brown"}
+    assert [o.price for o in offers] == [20.61, 18.82, 18.82]
+    assert all(o.on_sale is True and o.status is Status.AVAILABLE for o in offers)
+    assert offers[1].link == "https://www.almedina.net/alvorada-vermelha-1766023266.html"
+
+
+def test_almedina_card_without_the_buy_button_is_unavailable(almedina, fixture_soup):
+    card = almedina._find_cards(fixture_soup("almedina", "results"))[0]
+    button = card.find("button", class_="tocart")
+    assert button, "no <button class='tocart'> in a real result card: the stock detection needs a new selector"
+    button.find_parent("form").decompose()
+
+    assert almedina._parse_card(card).status is Status.UNAVAILABLE
+
+
+def test_almedina_card_with_an_unavailable_button_is_unavailable(almedina, fixture_soup):
+    card = almedina._find_cards(fixture_soup("almedina", "results"))[0]
+    button = card.find("button", class_="tocart")
+    assert button, "no <button class='tocart'> in a real result card: the stock detection needs a new selector"
+    button.string = "Indisponível"
+
+    assert almedina._parse_card(card).status is Status.UNAVAILABLE
 
 
 def test_almedina_isbn_search_goes_straight_to_the_product(almedina, serve, fixture_html):
     serve(almedina, {"/catalogsearch/result/": fixture_html("almedina", "product")})
 
-    assert almedina.scrape_by_isbn(ISBN).title_found == EXAMPLE_BOOK[0]
+    assert almedina.scrape_by_isbn(ALMEDINA_ISBN).title_found == "Alvorada Vermelha - Livro 1"
 
 
 def test_almedina_text_search(almedina, serve, fixture_html):
     serve(almedina, {"/catalogsearch/result/": fixture_html("almedina", "results")})
 
-    offers = almedina.search_by_text(*EXAMPLE_BOOK)
+    # Almedina writes the book as "Alvorada Vermelha - Livro 1"; books 2 and 3 of the series must not match
+    offers = almedina.search_by_text("Alvorada Vermelha", "Pierce Brown")
 
-    assert [o.title_found for o in offers] == ["O Livro de Exemplo"]
+    assert [o.title_found for o in offers] == ["Alvorada Vermelha - Livro 1"]
+    assert offers[0].price == 18.82
 
 
 def test_almedina_text_search_without_results(almedina, serve, fixture_html):
     serve(almedina, {"/catalogsearch/result/": fixture_html("almedina", "no_results")})
 
-    assert almedina.search_by_text(*EXAMPLE_BOOK) == []
+    assert almedina.search_by_text("Alvorada Vermelha", "Pierce Brown") == []
 
+# ================================================================== Fnac  (Filhos de Duna, Frank Herbert)
 
-# ================================================================== Fnac
+# A tiny hand-written results page with the kinds of listing the real one mixes together
+FNAC_CARDS = """
+<html><body>
+  <article class="Article-itemGroup">
+    <a class="Article-title" href="/mp123456/Livro-Um">Livro Um</a>
+    <p class="Article-descSub"><a href="/autor/x">Ana Exemplo</a></p>
+    <div class="blocPriceBorder">Preço base <span class="price">7,00 €</span></div>
+  </article>
+  <article class="Article-itemGroup Article-itemGroup--subPE">
+    <a class="Article-title" href="/a1/Livro-Um-ebook">Livro Um (ebook)</a>
+    <p class="Article-descSub"><a href="/autor/x">Ana Exemplo</a></p>
+  </article>
+  <article class="Article-itemGroup">
+    <a class="Article-title" href="/a1/Livro-Um">Livro Um</a>
+    <p class="Article-descSub"><a href="/autor/x">Ana Exemplo</a></p>
+    <div class="blocPriceBorder">Preço base <span class="price">12,50 €</span></div>
+    <span class="oldPrice">15,00 €</span>
+    <button class="js-ProductBuy-add">Adicionar ao cesto</button>
+  </article>
+  <article class="Article-itemGroup Article-itemGroup--subPT hidden" data-automation-id="associated-product-block">
+    <a href="javascript:void(0)">Ver o produto</a>
+    <div class="Mp-seller">Vendido por Alguém. Estado: Segunda-mão</div>
+  </article>
+  <article class="Article-itemGroup">
+    <a class="Article-title" href="/a2/Livro-Dois">Livro Dois</a>
+    <p class="Article-descSub">Rui Exemplo</p>
+    <div class="blocPriceBorder">Preço base <span class="price">9,99 €</span></div>
+  </article>
+</body></html>
+"""
+
 
 def test_fnac_product_page(fnac, fixture_soup):
-    offer = fnac._parse_product_page(fixture_soup("fnac", "product"), "https://www.fnac.pt/a111/x")
+    offer = fnac._parse_product_page(fixture_soup("fnac", "product"), "https://www.fnac.pt/a1/x")
 
-    assert (offer.title_found, offer.author_found) == EXAMPLE_BOOK
-    assert offer.price == 12.5 and offer.pages == 312        # pages come from the properties list
-    assert offer.on_sale is True and offer.status is Status.AVAILABLE
-    assert offer.isbns_found == (ISBN,)
+    assert (offer.title_found, offer.author_found) == ("Filhos de Duna", "Frank Herbert")
+    assert offer.price == 22.0 and offer.pages == 492
+    assert offer.on_sale is False and offer.status is Status.AVAILABLE
+    assert offer.isbns_found == (FNAC_ISBN,)
 
 
-def test_fnac_results_skip_ebooks_and_marketplace(fnac, fixture_soup):
+def test_fnac_results(fnac, fixture_soup):
     cards = fnac._find_cards(fixture_soup("fnac", "results"))
+    offers = [fnac._parse_card(c) for c in cards]
+
+    # the page mixes books with marketplace listings, an ebook sub-card and hidden second-hand sub-offers:
+    # none of those may be left in, and every card that is left must be readable
+    assert not any("Article-itemGroup--sub" in " ".join(c.get("class", [])) for c in cards)
+    assert not any("/mp" in (c.find("a", class_="Article-title") or {}).get("href", "") for c in cards)
+    assert None not in offers[:5]
+    first, dune, imperador = offers[0], offers[2], offers[3]
+    assert (first.title_found, first.author_found) == ("Filhos de Duna", "Frank Herbert")
+    assert first.price == 22.0 and first.on_sale is False and first.status is Status.AVAILABLE
+    assert first.link == "https://www.fnac.pt/Filhos-de-Duna-Frank-Herbert/a10085158"
+    assert dune.title_found == "Dune" and dune.price == 14.29
+    assert imperador.author_found == "Frank Herbert e Elsa T. S. Vieira"      # two authors
+
+
+def test_fnac_results_skip_ebooks_marketplace_and_second_hand_sub_offers(fnac):
+    cards = fnac._find_cards(make_soup(FNAC_CARDS))
     first, second = (fnac._parse_card(c) for c in cards)
 
     assert len(cards) == 2
-    assert (first.title_found, first.author_found) == EXAMPLE_BOOK
+    assert (first.title_found, first.author_found) == ("Livro Um", "Ana Exemplo")
     assert first.price == 12.5 and first.on_sale is True and first.status is Status.AVAILABLE
-    assert first.link == "https://www.fnac.pt/a111/O-Livro-de-Exemplo"
+    assert first.link == "https://www.fnac.pt/a1/Livro-Um"
     assert second.author_found == "Rui Exemplo"               # author as plain text, without a link
     assert second.price == 9.99 and second.status is Status.UNAVAILABLE      # no "add to cart" button
 
@@ -221,42 +367,61 @@ def test_fnac_search_without_results(fnac, fixture_soup):
 
 def test_fnac_marketplace_detection(fnac):
     assert fnac._is_marketplace("https://www.fnac.pt/mp123456/Livro")
-    assert not fnac._is_marketplace("https://www.fnac.pt/a111/Livro")
+    assert not fnac._is_marketplace("https://www.fnac.pt/Livro/a111")
     assert not fnac._is_marketplace("")
 
 
 def test_fnac_isbn_search_follows_the_first_result(fnac, serve, fixture_html):
     serve(fnac, {
         "ResultList.aspx": fixture_html("fnac", "results"),
-        "/a111/": fixture_html("fnac", "product"),
+        "/a10085158": fixture_html("fnac", "product"),
     })
 
-    offer = fnac.scrape_by_isbn(ISBN)
+    offer = fnac.scrape_by_isbn(FNAC_ISBN)
 
-    assert offer.title_found == EXAMPLE_BOOK[0]
-    assert fnac.requested[1] == "https://www.fnac.pt/a111/O-Livro-de-Exemplo"
+    assert offer.title_found == "Filhos de Duna"
+    assert fnac.requested[1] == "https://www.fnac.pt/Filhos-de-Duna-Frank-Herbert/a10085158"
+
+
+def test_fnac_isbn_search_skips_marketplace_and_ebook_listings(fnac, serve, fixture_html):
+    serve(fnac, {"ResultList.aspx": FNAC_CARDS, "/a1/Livro-Um": fixture_html("fnac", "product")})
+
+    offer = fnac.scrape_by_isbn(FNAC_ISBN)
+
+    assert offer is not None
+    assert fnac.requested[1] == "https://www.fnac.pt/a1/Livro-Um"       # not the /mp123456/ listing that comes first
 
 
 def test_fnac_isbn_search_landing_on_the_product_page(fnac, serve, fixture_html):
     serve(fnac, {"ResultList.aspx": fixture_html("fnac", "product")})
 
-    assert fnac.scrape_by_isbn(ISBN).title_found == EXAMPLE_BOOK[0]
+    assert fnac.scrape_by_isbn(FNAC_ISBN).title_found == "Filhos de Duna"
     assert len(fnac.requested) == 1
 
 
 def test_fnac_isbn_search_without_results(fnac, serve, fixture_html):
     serve(fnac, {"ResultList.aspx": fixture_html("fnac", "no_results")})
 
-    assert fnac.scrape_by_isbn(ISBN) is None
+    assert fnac.scrape_by_isbn(FNAC_ISBN) is None
 
 
 def test_fnac_does_not_follow_a_marketplace_product(fnac, serve, fixture_html):
-    serve(fnac, {"ResultList.aspx": fixture_html("fnac", "results"), "/a111/": fixture_html("fnac", "product")})
+    serve(fnac, {"ResultList.aspx": fixture_html("fnac", "results"), "/a10085158": fixture_html("fnac", "product")})
     original_fetch = fnac._fetch
-    fnac._fetch = lambda url: (original_fetch(url)[0], "https://www.fnac.pt/mp999/Livro") if "/a111/" in url \
+    fnac._fetch = lambda url: (original_fetch(url)[0], "https://www.fnac.pt/mp999/Livro") if "/a10085158" in url \
         else original_fetch(url)
 
-    assert fnac.scrape_by_isbn(ISBN) is None
+    assert fnac.scrape_by_isbn(FNAC_ISBN) is None
+    assert len(fnac.requested) == 2           # it did open the first result, and then refused it
+
+
+def test_fnac_text_search(fnac, serve, fixture_html):
+    serve(fnac, {"ResultList.aspx": fixture_html("fnac", "results")})
+
+    offers = fnac.search_by_text("Filhos de Duna", "Frank Herbert")
+
+    assert offers[0].title_found == "Filhos de Duna"
+    assert "Dune" not in [o.title_found for o in offers]        # a different book of the same author
 
 
 def test_fnac_restricted_page_detection(fnac):

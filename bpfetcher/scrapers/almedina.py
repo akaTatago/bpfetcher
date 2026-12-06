@@ -62,12 +62,18 @@ class AlmedinaScraper(BaseScraper):
 
         price_area = card.find("div", class_="price-box")
 
+        # A card that can be bought has the "Adicionar ao Carrinho" button; one that cannot has no
+        # button (or one that says "Indisponível"). Not the `disabled` attribute: Magento renders
+        # every button disabled and turns it on with JavaScript.
+        inner = card.find("div", class_="product-item-inner")
+        buy_button = inner.find("button", class_="tocart") if inner else None
+
         return BookOffer(
             store=self.store_name,
             title_found=clean_text(title_tag),
             author_found=clean_text(author_tag),
             price=clean_price(price_area.find("span", class_="price")) if price_area else None,
             on_sale=bool(price_area and price_area.find("span", class_="old-price")),
-            status=Status.from_bool(not has_text(info.find("p", class_="availability"), "Indisponível")),
+            status=Status.from_bool(bool(buy_button) and not has_text(buy_button, "Indisponível")),
             link=self.absolute_url(link_tag["href"])
         )
