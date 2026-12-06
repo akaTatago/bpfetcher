@@ -284,10 +284,21 @@ def test_almedina_text_search(almedina, serve, fixture_html):
     assert offers[0].price == 18.82
 
 
+def test_almedina_text_search_for_a_later_book_of_the_series(almedina, serve, fixture_html):
+    serve(almedina, {"/catalogsearch/result/": fixture_html("almedina", "results")})
+
+    # Almedina writes it "O Filho Dourado - Alvorada Vermelha - Livro 2": the number does not make it another book
+    offers = almedina.search_by_text("O Filho Dourado", "Pierce Brown")
+
+    assert [o.title_found for o in offers] == ["O Filho Dourado - Alvorada Vermelha - Livro 2"]
+    assert offers[0].price == 18.82
+
+
 def test_almedina_text_search_without_results(almedina, serve, fixture_html):
     serve(almedina, {"/catalogsearch/result/": fixture_html("almedina", "no_results")})
 
     assert almedina.search_by_text("Alvorada Vermelha", "Pierce Brown") == []
+
 
 # ================================================================== Fnac  (Filhos de Duna, Frank Herbert)
 

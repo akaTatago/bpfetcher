@@ -19,6 +19,8 @@ class BaseScraper(ABC):
     }
     # Words that, in the found title only, point to another book of a series ("Livro 2", "Box")
     SEQUEL_MARKERS = {'2', '3', '4', '5', 'ii', 'iii', 'iv', 'parte', 'pack', 'box', 'conjunto'}
+    # Some stores name the books of a series "<Title> - <Series> - Livro 2"; this is the "Livro 2" part
+    SERIES_VOLUME = re.compile(r'^livro \d+$')
 
     def __init__(self, store_name, base_url):
         self.store_name = store_name
@@ -126,6 +128,11 @@ class BaseScraper(ABC):
         if not author_match:
             return False
 
+        # "O Filho Dourado - Alvorada Vermelha - Livro 2" IS the book "O Filho Dourado": the number is
+        # part of how the store names a book of a series, not a sign of another book
+        if self._is_volume_of_series(search_title, found_title):
+            return True
+
         raw_n_words = set(re.sub(r'[^\w\s]', ' ', unidecode(search_title.lower())).split())
         raw_f_words = set(re.sub(r'[^\w\s]', ' ', unidecode(found_title.lower())).split())
 
@@ -133,6 +140,18 @@ class BaseScraper(ABC):
             return False
 
         return self._same_title(search_title, found_title)
+
+    @classmethod
+    def _is_volume_of_series(cls, search_title, found_title):
+        """Is found_title written "<Title> - <Series> - Livro N", with <Title> being what we searched?
+        The first part is the book's own title; searching the series name must not match (it is
+        the first part that has to be equal), and two parts ("Alvorada Vermelha - Livro 2") are
+        not enough: that one is a sequel of the series we searched."""
+        parts = re.split(r'\s+[-–—]\s+', found_title.strip())
+        if len(parts) < 3 or not cls.SERIES_VOLUME.match(normalize(parts[-1], keep_subtitle=True)):
+            return False
+
+        return normalize(parts[0], keep_subtitle=True) == normalize(search_title, keep_subtitle=True)
 
     @classmethod
     def _same_title(cls, search_title, found_title):
