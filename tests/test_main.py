@@ -1,3 +1,7 @@
+import subprocess
+import sys
+
+import pandas as pd
 import pytest
 
 from bpfetcher import main as app
@@ -14,6 +18,7 @@ class StubScraper:
 
     store_name = "Stub"
     MAX_FAILURES_IN_A_ROW = 3
+    requires_browser = False
 
     def __init__(self, by_isbn=None, by_text=None, error=None):
         self._by_isbn, self._by_text, self._error = by_isbn, by_text or [], error
@@ -28,6 +33,9 @@ class StubScraper:
 
     def record_success(self):
         self.failures_in_a_row = 0
+
+    def close(self):
+        pass
 
     def scrape_by_isbn(self, isbn):
         self.calls.append(("isbn", isbn))
@@ -169,3 +177,147 @@ def test_report_problems_names_the_stores_that_could_not_be_read(capsys):
 
     out = capsys.readouterr().out
     assert "Fnac could not be read" in out and "Wook" not in out
+
+
+# ------------------------------------------------------------------ exit codes
+
+@pytest.mark.parametrize("saved, interrupted, problems, expected", [
+    (True, False, False, app.EXIT_OK),
+    (True, False, True, app.EXIT_PARTIAL),
+    (False, False, False, app.EXIT_FAILED),
+    (False, False, True, app.EXIT_FAILED),
+    (True, True, False, app.EXIT_INTERRUPTED),
+    (False, True, True, app.EXIT_INTERRUPTED),
+])
+def test_exit_code(saved, interrupted, problems, expected):
+    assert app.exit_code(saved, interrupted, problems) == expected
+
+
+def test_exit_codes_are_the_documented_numbers():
+    assert (app.EXIT_OK, app.EXIT_FAILED, app.EXIT_PARTIAL, app.EXIT_INTERRUPTED) == (0, 1, 3, 130)
+
+
+def test_has_problems():
+    assert app.has_problems([{"Status": "Available"}, {"Status": "Blocked"}])
+    assert app.has_problems([{"Status": "Error"}]) and app.has_problems([{"Status": "Skipped"}])
+    assert not app.has_problems([{"Status": "Available"}, {"Status": "Unavailable"}, {"Status": "Not found"}])
+    assert not app.has_problems([])
+
+
+BOOKS_CSV = f"Title,Author,ISBN13\nA,X,{ISBN}\nB,Y,{OTHER_ISBN}\n"
+
+
+@pytest.fixture
+def run_cli(tmp_path, monkeypatch):
+    """Run the whole program on a small CSV with stub stores: run_cli({"stub": factory}) -> (exit code, output file).
+
+    A page without ISBN is accepted for any book, so a stub that finds something finds both books.
+    """
+    def run(stores, csv=BOOKS_CSV, *extra_args):
+        input_file = tmp_path / "books.csv"
+        input_file.write_text(csv, encoding="utf-8")
+        output = tmp_path / "out" / "results.csv"
+        monkeypatch.setattr(app, "SCRAPERS", stores)
+        return app.main([str(input_file), "--output", str(output), *extra_args]), output
+
+    return run
+
+
+def finds_everything():
+    return StubScraper(by_isbn=offer(isbns=()))
+
+
+def test_everything_read_exits_0(run_cli):
+    code, output = run_cli({"stub": finds_everything})
+
+    assert code == 0
+    assert len(pd.read_csv(output)) == 2
+
+
+def test_a_book_the_store_does_not_list_is_not_a_failure(run_cli):
+    code, output = run_cli({"stub": StubScraper})
+
+    assert code == 0
+    assert set(pd.read_csv(output)["Status"]) == {"Not found"}
+
+
+def test_a_blocked_store_exits_3_but_the_results_are_saved(run_cli):
+    code, output = run_cli({"good": finds_everything, "bad": lambda: StubScraper(error=BlockedError("HTTP 403"))})
+
+    assert code == 3
+    assert set(pd.read_csv(output)["Status"]) == {"Available", "Blocked"}
+
+
+def test_a_store_that_fails_to_start_exits_3(run_cli):
+    def broken():
+        raise RuntimeError("no browser")
+
+    code, output = run_cli({"good": finds_everything, "broken": broken})
+
+    assert code == 3
+    assert len(pd.read_csv(output)) == 2
+
+
+def test_no_store_could_be_started_exits_1(run_cli):
+    def broken():
+        raise RuntimeError("no browser")
+
+    code, output = run_cli({"broken": broken})
+
+    assert code == 1 and not output.exists()
+
+
+def test_empty_input_exits_1(run_cli):
+    code, output = run_cli({"stub": finds_everything}, "Title,Author,ISBN13\n")
+
+    assert code == 1 and not output.exists()
+
+
+def test_input_without_the_needed_columns_exits_1(run_cli):
+    code, output = run_cli({"stub": finds_everything}, "Name,Writer\nA,X\n")
+
+    assert code == 1 and not output.exists()
+
+
+def test_missing_input_file_exits_1(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "SCRAPERS", {"stub": finds_everything})
+
+    assert app.main([str(tmp_path / "nope.csv"), "--output", str(tmp_path / "out.csv")]) == 1
+
+
+def test_failing_to_save_exits_1(run_cli, monkeypatch):
+    monkeypatch.setattr(app, "save_results", lambda rows, path: False)
+
+    code, output = run_cli({"stub": finds_everything})
+
+    assert code == 1
+
+
+class InterruptedOnTheSecondBook(StubScraper):
+    def scrape_by_isbn(self, isbn):
+        if self.calls:
+            raise KeyboardInterrupt
+        return super().scrape_by_isbn(isbn)
+
+
+def test_ctrl_c_exits_130_and_keeps_what_was_collected(run_cli):
+    code, output = run_cli({"stub": lambda: InterruptedOnTheSecondBook(by_isbn=offer(isbns=()))})
+
+    assert code == 130
+    assert len(pd.read_csv(output)) == 1       # the first book was saved
+
+
+def test_invalid_arguments_exit_2():
+    with pytest.raises(SystemExit) as stop:
+        app.main(["books.csv", "--stores", "not-a-store"])
+
+    assert stop.value.code == 2
+
+
+def test_the_python_m_entry_point_passes_the_exit_code_on(tmp_path):
+    """The real process, not a call to main(): `python -m bpfetcher` must exit with the code."""
+    result = subprocess.run([sys.executable, "-m", "bpfetcher", str(tmp_path / "missing.csv")],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == 1
+    assert "not found" in result.stdout.lower()

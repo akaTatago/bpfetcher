@@ -96,6 +96,22 @@ bpfetcher books.csv --no-fallback                      # ISBN only, no title + a
 
 Press `Ctrl+C` at any time: the results collected so far are saved before exiting.
 
+### Exit codes
+
+| Code  | Meaning                                                                                                           |
+|-------|-------------------------------------------------------------------------------------------------------------------|
+| `0`   | Finished, the results were saved and every store was read                                                         |
+| `1`   | Nothing usable was produced: unreadable or empty input, no store could start, or the output could not be saved    |
+| `2`   | Invalid command-line arguments                                                                                    |
+| `3`   | Finished and saved, but some books could not be checked (`Blocked`, `Error` or `Skipped` rows) or a store did not start |
+| `130` | Interrupted with `Ctrl+C` (the results so far are saved)                                                          |
+
+A book that a store reads correctly and does not list (`Not found`) is not a failure. In a script:
+
+```bash
+bpfetcher books.csv --no-interactive || echo "exit code $? (3 = saved, but some stores could not be read)"
+```
+
 <br />
 
 ## Output

@@ -1,4 +1,5 @@
 import argparse
+import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from rich.console import Console
@@ -12,8 +13,16 @@ from bpfetcher.utils.csv_helper import load_books, save_results, build_row, book
 
 console = Console()
 
+# Exit codes (argparse itself exits with 2 on invalid arguments)
+EXIT_OK = 0                 # finished, saved, every store was read
+EXIT_FAILED = 1             # nothing usable was produced (bad input, no store started, could not save)
+EXIT_PARTIAL = 3            # finished and saved, but some books or stores could not be read
+EXIT_INTERRUPTED = 130      # Ctrl+C (128 + SIGINT); the results so far are saved
 
-def parse_args():
+PROBLEM_STATUSES = (Status.BLOCKED.value, Status.ERROR.value, Status.SKIPPED.value)
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(prog='bpfetcher', description='BPFetcher - Price comparison helper')
 
     parser.add_argument('--output', type=str, default='data/results.csv', help='CSV output file path')
@@ -33,7 +42,7 @@ def parse_args():
 
     parser.add_argument('input_file', type=str, help='CSV input file path')
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def create_scrapers(store_names, interactive=True):
@@ -109,20 +118,39 @@ def run_store(scraper, book, mode, fallback=True):
 
 
 def save_and_report(results, output_path, completed):
+    """Save the results and say so. Returns True only if the file was written."""
     if not results:
         console.print("\n[yellow]No results to save.[/yellow]")
-    elif save_results(results, output_path):
-        status = "[dodger_blue1]Done![/dodger_blue1]" if completed else "[yellow]Partial results saved.[/yellow]"
-        console.print(f"\n{status} Output saved in: [underline]{output_path}[/underline]")
-    else:
+        return False
+
+    if not save_results(results, output_path):
         console.print("\n[bold red]Saving output file error.[/bold red]")
+        return False
+
+    status = "[dodger_blue1]Done![/dodger_blue1]" if completed else "[yellow]Partial results saved.[/yellow]"
+    console.print(f"\n{status} Output saved in: [underline]{output_path}[/underline]")
+    return True
+
+
+def has_problems(results):
+    """Is there any book that a store could not check (blocked, error or skipped)?"""
+    return any(row["Status"] in PROBLEM_STATUSES for row in results)
+
+
+def exit_code(saved, interrupted, problems):
+    """The process exit code: what a script that runs BPFetcher can rely on."""
+    if interrupted:
+        return EXIT_INTERRUPTED
+    if not saved:
+        return EXIT_FAILED
+    return EXIT_PARTIAL if problems else EXIT_OK
 
 
 def report_problems(results):
     """Say which stores could not be read, so a 'missing' price is not mistaken for 'not sold there'."""
     problems = {}
     for row in results:
-        if row["Status"] in (Status.BLOCKED.value, Status.ERROR.value, Status.SKIPPED.value):
+        if row["Status"] in PROBLEM_STATUSES:
             problems.setdefault(row["Store"], Counter())[row["Status"]] += 1
 
     for store, counts in problems.items():
@@ -138,8 +166,9 @@ def close_all(scrapers):
             console.print(f"[red]Failed to close {scraper.store_name}: {e}[/red]")
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    """Run BPFetcher. Returns the exit code (see EXIT_* above)."""
+    args = parse_args(argv)
 
     console.print("\n[bold yellow]--- BPFetcher CLI ---[/bold yellow]")
 
@@ -147,14 +176,14 @@ def main():
 
     if not books:
         console.print("[bold red]Empty input file or missing required columns.[/bold red]")
-        return
+        return EXIT_FAILED
 
     store_names = list(SCRAPERS) if 'all' in args.stores else list(dict.fromkeys(args.stores))
     scrapers = create_scrapers(store_names, interactive=not args.no_interactive)
 
     if not scrapers:
         console.print("[bold red]No bookstore could be started.[/bold red]")
-        return
+        return EXIT_FAILED
 
     fast_scrapers = [s for s in scrapers if not s.requires_browser]
     browser_scrapers = [s for s in scrapers if s.requires_browser]
@@ -165,6 +194,7 @@ def main():
 
     results = []
     completed = False
+    interrupted = False
 
     try:
         with Progress(
@@ -197,14 +227,19 @@ def main():
         completed = True
 
     except KeyboardInterrupt:
+        interrupted = True
         console.print("\n[bold red]Process interrupted by user.[/bold red]")
 
     finally:
         # Save first: a failure while closing the browser must never lose the results.
-        save_and_report(results, args.output, completed)
+        saved = save_and_report(results, args.output, completed)
         report_problems(results)
         close_all(scrapers)
 
+    # A store that was asked for and did not start counts as a problem too
+    problems = has_problems(results) or len(scrapers) < len(store_names)
+    return exit_code(saved, interrupted, problems)
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
