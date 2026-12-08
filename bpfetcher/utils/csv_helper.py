@@ -79,6 +79,12 @@ def _keep_searchable(books):
     return kept
 
 
+def book_key(book):
+    """What identifies a book of the input (or a row of the output made from it): the same book gives
+    the same key however its ISBN is written. Used to tell which books a previous run already did."""
+    return (book_isbn(book), book_title(book).lower(), book_author(book).lower())
+
+
 def build_row(book, offer_row):
     """One output row. A column of the input that has the same name as an output column
     (Status, Price, Store...) is kept as 'Input <name>' instead of being overwritten."""
@@ -87,19 +93,87 @@ def build_row(book, offer_row):
     return row
 
 
+def _results_frame(rows, columns=None):
+    df = pd.DataFrame(rows, columns=columns)
+    if "Pages" in df.columns:
+        # whole numbers ("312", not "312.0"), blank when unknown; also accepts text read from a previous file
+        df["Pages"] = pd.to_numeric(df["Pages"], errors="coerce").astype("Int64")
+    return df
+
+
+def _make_output_dir(output_path):
+    output_dir = os.path.dirname(output_path)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+
+
 def save_results(data, output_path):
+    """Write a whole results file in one go."""
     try:
-        df = pd.DataFrame(data)
-        if "Pages" in df.columns:
-            df["Pages"] = df["Pages"].astype("Int64")
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
+        df = _results_frame(data)
+        _make_output_dir(output_path)
         df.to_csv(output_path, index=False, encoding='utf-8-sig')
         return True
     except Exception as e:
         print(f"Error: {e}")
         return False
+
+
+class ResultsWriter:
+    """Writes the output file a few rows at a time, as the books are finished, so a crash, a power cut
+    or a closed laptop loses at most the book in progress instead of the whole run.
+
+    The file is only created by the first write (a run that finds nothing leaves no empty file).
+    If a write fails (typically the CSV is open in Excel on Windows) the rows are kept in memory
+    and written with the next write(), so nothing is lost once the file is free again.
+    """
+
+    def __init__(self, path, columns, append=False):
+        self.path = path
+        self.columns = list(columns)
+        self.started = append      # the file exists already and has its header (resuming a run)
+        self.backlog = []          # rows that are not on disk yet
+        self._failing = False
+
+    def write(self, rows):
+        """Write these rows (and any that are waiting). Returns False if they could not be written."""
+        self.backlog.extend(rows)
+        if not self.backlog:
+            return True
+
+        try:
+            df = _results_frame(self.backlog, self.columns)
+            if self.started:
+                df.to_csv(self.path, mode='a', header=False, index=False, encoding='utf-8')
+            else:
+                _make_output_dir(self.path)
+                df.to_csv(self.path, mode='w', index=False, encoding='utf-8-sig')
+        except Exception as e:
+            if not self._failing:    # once, not once per book
+                print(f"Warning: could not write {self.path} ({e}). The results are kept and "
+                      f"will be written when the file is free.")
+            self._failing = True
+            return False
+
+        self.started = True
+        self.backlog = []
+        self._failing = False
+        return True
+
+
+def load_results(path):
+    """A previous output file as (columns, rows), every value as text. None if there is no file or it
+    is empty. Raises if it exists and cannot be read."""
+    if not os.path.exists(path):
+        return None
+
+    try:
+        df = _read_csv_any_encoding(path)
+    except pd.errors.EmptyDataError:
+        return None
+
+    df.columns = df.columns.str.strip()
+    return list(df.columns), df.to_dict('records')
 
 
 def _read_csv_any_encoding(file_path):

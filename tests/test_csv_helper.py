@@ -3,7 +3,8 @@ import pytest
 
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils.csv_helper import (
-    book_isbn, book_label, build_row, load_books, normalize_isbn, save_results,
+    ResultsWriter, book_isbn, book_key, book_label, build_row, load_books, load_results, normalize_isbn,
+    save_results,
 )
 
 from conftest import ISBN, OTHER_ISBN
@@ -138,7 +139,7 @@ def test_windows_encoding_and_accents(tmp_path):
 
 
 def test_utf8_bom(tmp_path):
-    books = load_books(write_csv(tmp_path, "\ufeffTitle,Author\nA,X\n"), mode="text")
+    books = load_books(write_csv(tmp_path, "﻿Title,Author\nA,X\n"), mode="text")
 
     assert books == [{"Title": "A", "Author": "X"}]
 
@@ -201,3 +202,177 @@ def test_save_results_round_trip(tmp_path):
     assert list(df["Store"]) == ["Wook", "Fnac"]
     assert df["Pages"].iloc[0] == 312 and pd.isna(df["Pages"].iloc[1])
     assert list(df["Status"]) == ["Unavailable", "Not found"]
+
+
+def test_save_results_accepts_page_counts_written_as_text(tmp_path):
+    """Rows read back from a previous output have every value as text, '' included."""
+    rows = [{"Title": "A", "Pages": "312"}, {"Title": "B", "Pages": ""}]
+    output = tmp_path / "results.csv"
+
+    assert save_results(rows, str(output))
+
+    df = pd.read_csv(output)
+    assert df["Pages"].iloc[0] == 312 and pd.isna(df["Pages"].iloc[1])
+
+
+# ------------------------------------------------------------------ book_key
+
+def test_book_key_is_the_same_however_the_isbn_is_written():
+    assert book_key({"Title": "A", "Author": "X", "ISBN13": ISBN}) == \
+           book_key({"Title": "A", "Author": "X", "ISBN13": '="978-989-641-188-6"'})
+
+
+def test_book_key_ignores_case_and_surrounding_spaces():
+    assert book_key({"Title": " Dom Casmurro ", "Author": "MACHADO"}) == \
+           book_key({"Título": "dom casmurro", "Autor": "machado"})
+
+
+def test_book_key_tells_books_apart():
+    keys = {book_key({"Title": "A", "Author": "X", "ISBN13": ISBN}),
+            book_key({"Title": "A", "Author": "X", "ISBN13": OTHER_ISBN}),
+            book_key({"Title": "A", "Author": "Y", "ISBN13": ISBN}),
+            book_key({"Title": "B", "Author": "X", "ISBN13": ISBN})}
+
+    assert len(keys) == 4
+
+
+def test_book_key_of_an_output_row_is_the_key_of_its_book():
+    book = {"Title": "A", "Author": "X", "ISBN13": ISBN, "Status": "to-read"}
+
+    row = build_row(book, BookOffer("Wook", "A", "X", price=12.5).to_row())
+
+    assert book_key(row) == book_key(book)
+
+
+# ------------------------------------------------------------------ ResultsWriter
+
+COLUMNS = ["Title", "Store", "Price", "Pages"]
+
+
+def result(title, store="Wook", price=10.0, pages=None):
+    return {"Title": title, "Store": store, "Price": price, "Pages": pages}
+
+
+def test_writer_does_not_create_the_file_until_there_is_something_to_write(tmp_path):
+    output = tmp_path / "out" / "results.csv"
+    writer = ResultsWriter(str(output), COLUMNS)
+
+    assert writer.write([]) is True
+    assert not output.exists() and writer.started is False
+
+
+def test_writer_adds_rows_as_they_come_with_a_single_header_and_bom(tmp_path):
+    output = tmp_path / "out" / "results.csv"                 # the folder does not exist yet
+    writer = ResultsWriter(str(output), COLUMNS)
+
+    assert writer.write([result("A")]) and writer.write([result("B"), result("B", "Fnac")])
+
+    raw = output.read_bytes()
+    assert raw.count(b"\xef\xbb\xbf") == 1 and raw.startswith(b"\xef\xbb\xbf")      # one BOM, for Excel
+    assert raw.decode("utf-8-sig").count("Title,Store") == 1                           # one header
+    assert list(pd.read_csv(output)["Title"]) == ["A", "B", "B"]
+
+
+def test_writer_each_write_is_on_disk_before_the_next_one(tmp_path):
+    output = tmp_path / "results.csv"
+    writer = ResultsWriter(str(output), COLUMNS)
+
+    writer.write([result("A")])
+
+    assert list(pd.read_csv(output)["Title"]) == ["A"]          # a crash now would still keep book A
+
+
+def test_writer_keeps_the_column_order_and_whole_page_counts(tmp_path):
+    output = tmp_path / "results.csv"
+    writer = ResultsWriter(str(output), COLUMNS)
+
+    writer.write([{"Pages": 312, "Price": 12.5, "Store": "Wook", "Title": "A"}])
+    writer.write([result("B", pages=None)])
+
+    text = output.read_text(encoding="utf-8-sig")
+    assert text.splitlines() == ["Title,Store,Price,Pages", "A,Wook,12.5,312", "B,Wook,10.0,"]
+
+
+def test_writer_in_append_mode_adds_to_the_existing_file(tmp_path):
+    output = tmp_path / "results.csv"
+    ResultsWriter(str(output), COLUMNS).write([result("A")])
+
+    writer = ResultsWriter(str(output), COLUMNS, append=True)
+    assert writer.started is True
+    writer.write([result("B")])
+
+    raw = output.read_bytes()
+    assert raw.count(b"\xef\xbb\xbf") == 1
+    assert list(pd.read_csv(output)["Title"]) == ["A", "B"]
+
+
+def test_writer_starting_a_new_file_replaces_the_old_one(tmp_path):
+    output = tmp_path / "results.csv"
+    output.write_text("old,stuff\n1,2\n", encoding="utf-8")
+
+    ResultsWriter(str(output), COLUMNS).write([result("A")])
+
+    assert list(pd.read_csv(output)["Title"]) == ["A"]
+
+
+def test_writer_keeps_the_rows_when_the_file_is_locked_and_retries(tmp_path, monkeypatch, capsys):
+    """On Windows a CSV open in Excel cannot be written to: the rows wait and go out with the next write."""
+    output = tmp_path / "results.csv"
+    writer = ResultsWriter(str(output), COLUMNS)
+    writer.write([result("A")])
+
+    real_to_csv = pd.DataFrame.to_csv
+    monkeypatch.setattr(pd.DataFrame, "to_csv", lambda *a, **k: (_ for _ in ()).throw(PermissionError("locked")))
+    assert writer.write([result("B")]) is False
+    assert writer.write([result("C")]) is False
+    assert capsys.readouterr().out.count("could not write") == 1          # said once, not once per book
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", real_to_csv)
+    assert writer.write([result("D")]) is True
+
+    assert list(pd.read_csv(output)["Title"]) == ["A", "B", "C", "D"]
+    assert writer.backlog == []
+
+
+def test_writer_that_never_manages_to_write_reports_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(pd.DataFrame, "to_csv", lambda *a, **k: (_ for _ in ()).throw(PermissionError("locked")))
+    writer = ResultsWriter(str(tmp_path / "results.csv"), COLUMNS)
+
+    assert writer.write([result("A")]) is False
+    assert writer.write([]) is False and writer.started is False
+
+
+# ------------------------------------------------------------------ load_results
+
+def test_load_results_without_a_file_or_with_an_empty_one(tmp_path):
+    assert load_results(str(tmp_path / "nope.csv")) is None
+
+    empty = tmp_path / "empty.csv"
+    empty.write_bytes(b"")
+    assert load_results(str(empty)) is None
+
+    only_bom = tmp_path / "bom.csv"
+    only_bom.write_bytes(b"\xef\xbb\xbf")
+    assert load_results(str(only_bom)) is None
+
+
+def test_load_results_gives_the_columns_and_every_value_as_text(tmp_path):
+    output = tmp_path / "results.csv"
+    writer = ResultsWriter(str(output), COLUMNS)
+    writer.write([result("A", price=12.5, pages=312), result("B", "Fnac", price=None, pages=None)])
+
+    columns, rows = load_results(str(output))
+
+    assert columns == COLUMNS
+    assert rows == [{"Title": "A", "Store": "Wook", "Price": "12.5", "Pages": "312"},
+                    {"Title": "B", "Store": "Fnac", "Price": "", "Pages": ""}]
+
+
+def test_load_results_reads_a_file_that_excel_saved_again(tmp_path):
+    output = tmp_path / "results.csv"
+    output.write_bytes("Title;Store\r\nFarmácia do Espírito;Wook\r\n".encode("cp1252"))
+
+    columns, rows = load_results(str(output))
+
+    assert columns == ["Title", "Store"]
+    assert rows == [{"Title": "Farmácia do Espírito", "Store": "Wook"}]

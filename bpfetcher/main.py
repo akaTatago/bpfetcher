@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +10,10 @@ from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeRe
 from bpfetcher.errors import BlockedError, ScraperError
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.scrapers import SCRAPERS
-from bpfetcher.utils.csv_helper import load_books, save_results, build_row, book_isbn, book_title, book_author, book_label
+from bpfetcher.utils.csv_helper import (
+    ResultsWriter, load_books, load_results, save_results, build_row,
+    book_isbn, book_title, book_author, book_label, book_key,
+)
 
 console = Console()
 
@@ -40,6 +44,10 @@ def parse_args(argv=None):
     parser.add_argument('--with-pages', action='store_true',
                         help='In text mode, open the page of each book found to fill the "Pages" column '
                              '(one extra request per result: slower, and Fnac may ask for a CAPTCHA more often)')
+
+    parser.add_argument('--resume', action='store_true',
+                        help='Continue a previous run: keep the books already in --output, search only the '
+                             'missing ones and retry those a store could not read (Blocked, Error, Skipped)')
 
     parser.add_argument('--no-interactive', action='store_true',
                         help='Never ask for help (CAPTCHA, IP block): treat it as a failure and move on')
@@ -153,18 +161,63 @@ def run_store(scraper, book, mode, fallback=True, with_pages=False):
     return offers or [BookOffer.missing(name, Status.NOT_FOUND)]
 
 
-def save_and_report(results, output_path, completed):
-    """Save the results and say so. Returns True only if the file was written."""
-    if not results:
-        console.print("\n[yellow]No results to save.[/yellow]")
+def plan_resume(books, previous_rows):
+    """Split the books of a resumed run. Returns (pending books, rows to keep, books being retried).
+
+    A book is done when its rows in the previous output were read properly (Available, Unavailable or
+    Not found). If any store could not read it (Blocked, Error, Skipped) the whole book is searched
+    again and its old rows are dropped, so the new run's rows replace them instead of duplicating them.
+    Rows of books that are not in the input any more are kept.
+    """
+    rows_by_book = {}
+    for row in previous_rows:
+        rows_by_book.setdefault(book_key(row), []).append(row)
+
+    done = {key for key, rows in rows_by_book.items()
+            if not any(row["Status"] in PROBLEM_STATUSES for row in rows)}
+
+    pending = [book for book in books if book_key(book) not in done]
+    kept = [row for row in previous_rows if book_key(row) in done]
+    retried = len({book_key(book) for book in pending} & set(rows_by_book))
+    return pending, kept, retried
+
+
+def keep_previous_rows(output_path, rows):
+    """Rewrite the output with only the rows that are kept (a new file next to it, then swapped in, so a
+    failure half way never destroys the previous output). Returns True on success."""
+    temp_path = f"{output_path}.tmp"
+    if not save_results(rows, temp_path):
+        _remove_quietly(temp_path)
         return False
 
-    if not save_results(results, output_path):
+    try:
+        os.replace(temp_path, output_path)
+    except OSError as e:
+        console.print(f"[red]Could not replace {escape(output_path)}: {escape(str(e))}[/red]")
+        _remove_quietly(temp_path)
+        return False
+    return True
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def finish_output(writer, completed):
+    """Write what is still waiting and say where the results are. Returns True if the output file is complete."""
+    if not writer.write([]):
         console.print("\n[bold red]Saving output file error.[/bold red]")
         return False
 
+    if not writer.started:
+        console.print("\n[yellow]No results to save.[/yellow]")
+        return False
+
     status = "[dodger_blue1]Done![/dodger_blue1]" if completed else "[yellow]Partial results saved.[/yellow]"
-    console.print(f"\n{status} Output saved in: [underline]{output_path}[/underline]")
+    console.print(f"\n{status} Output saved in: [underline]{writer.path}[/underline]")
     return True
 
 
@@ -214,12 +267,54 @@ def main(argv=None):
         console.print("[bold red]Empty input file or missing required columns.[/bold red]")
         return EXIT_FAILED
 
+    # The columns of the output, which a resumed file has to have too
+    columns = list(build_row(books[0], BookOffer.missing("").to_row()))
+    kept_rows = []
+
+    if args.resume:
+        try:
+            previous = load_results(args.output)
+        except Exception as e:
+            console.print(f"[bold red]Could not read {escape(args.output)} to resume: {escape(str(e))}[/bold red]")
+            return EXIT_FAILED
+
+        if previous is None:
+            console.print("[yellow]Nothing to resume: starting a new run.[/yellow]")
+        else:
+            previous_columns, previous_rows = previous
+            if previous_columns != columns:
+                console.print(f"[bold red]{escape(args.output)} has different columns from the ones this run would "
+                              f"write (another input file?). Use another --output, or run without --resume.[/bold red]")
+                return EXIT_FAILED
+
+            total = len(books)
+            books, kept_rows, retried = plan_resume(books, previous_rows)
+            retry_note = f", {retried} to retry because a store could not read them" if retried else ""
+            console.print(f"Resuming: {total - len(books)} of {total} books already in "
+                          f"[underline]{escape(args.output)}[/underline]{retry_note}.")
+
+            if not books:
+                console.print("[dodger_blue1]Nothing left to do.[/dodger_blue1]")
+                return EXIT_OK
+
+    elif os.path.exists(args.output):
+        console.print(f"[yellow]{escape(args.output)} already exists and will be overwritten "
+                      f"(use --resume to continue it instead).[/yellow]")
+
     store_names = list(SCRAPERS) if 'all' in args.stores else list(dict.fromkeys(args.stores))
     scrapers = create_scrapers(store_names, interactive=not args.no_interactive)
 
     if not scrapers:
         console.print("[bold red]No bookstore could be started.[/bold red]")
         return EXIT_FAILED
+
+    # Only now, with the stores running, is the previous output rewritten to hold just the rows that are kept
+    if kept_rows and not keep_previous_rows(args.output, kept_rows):
+        console.print(f"[bold red]Could not prepare {escape(args.output)} to resume.[/bold red]")
+        close_all(scrapers)
+        return EXIT_FAILED
+
+    writer = ResultsWriter(args.output, columns, append=bool(kept_rows))
 
     fast_scrapers = [s for s in scrapers if not s.requires_browser]
     browser_scrapers = [s for s in scrapers if s.requires_browser]
@@ -256,7 +351,9 @@ def main(argv=None):
                     fast_offers = [o for job in jobs for o in job.result()]
 
                     # One row per offer found; a store with none gets a single row saying why
-                    results.extend(build_row(book, offer.to_row()) for offer in fast_offers + browser_offers)
+                    rows = [build_row(book, offer.to_row()) for offer in fast_offers + browser_offers]
+                    results.extend(rows)
+                    writer.write(rows)      # on disk now, not at the end: a crash loses at most this book
 
                     progress.advance(task)
 
@@ -267,8 +364,8 @@ def main(argv=None):
         console.print("\n[bold red]Process interrupted by user.[/bold red]")
 
     finally:
-        # Save first: a failure while closing the browser must never lose the results.
-        saved = save_and_report(results, args.output, completed)
+        # Write first: a failure while closing the browser must never lose the results.
+        saved = finish_output(writer, completed)
         report_problems(results)
         close_all(scrapers)
 

@@ -7,6 +7,7 @@ import pytest
 from bpfetcher import main as app
 from bpfetcher.errors import BlockedError, NetworkError
 from bpfetcher.models import BookOffer, Status
+from bpfetcher.utils.csv_helper import build_row
 
 from conftest import ISBN, OTHER_ISBN
 
@@ -479,12 +480,50 @@ def test_missing_input_file_exits_1(tmp_path, monkeypatch):
     assert app.main([str(tmp_path / "nope.csv"), "--output", str(tmp_path / "out.csv")]) == 1
 
 
-def test_failing_to_save_exits_1(run_cli, monkeypatch):
-    monkeypatch.setattr(app, "save_results", lambda rows, path: False)
+def test_failing_to_save_exits_1(run_cli, monkeypatch, capsys):
+    monkeypatch.setattr(pd.DataFrame, "to_csv", lambda *a, **k: (_ for _ in ()).throw(PermissionError("locked")))
 
     code, output = run_cli({"stub": finds_everything})
 
-    assert code == 1
+    assert code == 1 and not output.exists()
+    assert "Saving output file error" in capsys.readouterr().out
+
+
+def test_a_file_that_is_locked_for_a_while_loses_nothing(run_cli, monkeypatch):
+    """The output is open in Excel during the first book only: its rows are written with the second book's."""
+    real_to_csv = pd.DataFrame.to_csv
+    attempts = []
+
+    def sometimes_locked(self, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise PermissionError("locked")
+        return real_to_csv(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", sometimes_locked)
+
+    code, output = run_cli({"stub": finds_everything})
+
+    assert code == 0 and len(pd.read_csv(output)) == 2
+
+
+def test_the_results_are_on_disk_after_each_book(run_cli):
+    """Not only at the end: when the run is cut short, every finished book is already in the file."""
+    code, output = run_cli({"stub": lambda: InterruptedOnTheSecondBook(by_isbn=offer(isbns=()))})
+
+    assert code == 130
+    assert len(pd.read_csv(output)) == 1
+
+
+def test_an_existing_output_is_overwritten_with_a_warning(run_cli, capsys):
+    code, output = run_cli({"stub": finds_everything})
+    capsys.readouterr()
+
+    code, output = run_cli({"stub": StubScraper}, BOOKS_CSV)
+
+    out = capsys.readouterr().out
+    assert "will be overwritten" in out and "--resume" in out
+    assert set(pd.read_csv(output)["Status"]) == {"Not found"}
 
 
 class InterruptedOnTheSecondBook(StubScraper):
@@ -557,3 +596,250 @@ def test_the_python_m_entry_point_passes_the_exit_code_on(tmp_path):
 
     assert result.returncode == 1
     assert "not found" in result.stdout.lower()
+
+
+# ------------------------------------------------------------------ --resume
+
+def out_row(book, store="Stub", status="Available"):
+    return build_row(book, {"Store": store, "Title Found": "A", "Author Found": "X", "Status": status,
+                            "Price": "10.0", "Pages": "", "On Sale": "No", "Link": ""})
+
+
+FIRST = {"Title": "A", "Author": "X", "ISBN13": ISBN}
+SECOND = {"Title": "B", "Author": "Y", "ISBN13": OTHER_ISBN}
+
+
+def test_plan_resume_skips_the_books_already_done():
+    previous = [out_row(FIRST)]
+
+    pending, kept, retried = app.plan_resume([FIRST, SECOND], previous)
+
+    assert pending == [SECOND] and kept == previous and retried == 0
+
+
+def test_plan_resume_retries_the_books_a_store_could_not_read():
+    previous = [out_row(FIRST, status="Blocked"), out_row(SECOND)]
+
+    pending, kept, retried = app.plan_resume([FIRST, SECOND], previous)
+
+    assert pending == [FIRST] and kept == [out_row(SECOND)] and retried == 1
+
+
+@pytest.mark.parametrize("status", ["Blocked", "Error", "Skipped"])
+def test_plan_resume_every_kind_of_problem_is_retried(status):
+    pending, kept, retried = app.plan_resume([FIRST], [out_row(FIRST, status=status)])
+
+    assert pending == [FIRST] and kept == []
+
+
+@pytest.mark.parametrize("status", ["Available", "Unavailable", "Not found"])
+def test_plan_resume_a_book_that_was_read_is_not_retried(status):
+    pending, kept, retried = app.plan_resume([FIRST], [out_row(FIRST, status=status)])
+
+    assert pending == [] and len(kept) == 1
+
+
+def test_plan_resume_one_blocked_store_redoes_the_whole_book():
+    previous = [out_row(FIRST, "Wook"), out_row(FIRST, "Fnac", status="Blocked")]
+
+    pending, kept, retried = app.plan_resume([FIRST], previous)
+
+    assert pending == [FIRST] and kept == [] and retried == 1       # the Wook row is replaced by the new run's
+
+
+def test_plan_resume_keeps_rows_of_books_that_are_no_longer_in_the_input():
+    previous = [out_row(FIRST), out_row(SECOND)]
+
+    pending, kept, retried = app.plan_resume([FIRST], previous)
+
+    assert pending == [] and kept == previous
+
+
+def test_plan_resume_keeps_every_edition_row_of_a_book_in_order():
+    previous = [out_row(FIRST, "Wook"), out_row(FIRST, "Wook"), out_row(SECOND)]
+
+    pending, kept, retried = app.plan_resume([FIRST, SECOND], previous)
+
+    assert pending == [] and kept == previous
+
+
+def test_plan_resume_without_a_previous_output_everything_is_pending():
+    assert app.plan_resume([FIRST, SECOND], []) == ([FIRST, SECOND], [], 0)
+
+
+def counting(factory=finds_everything):
+    """A store factory that remembers the stores it created: (factory, created)."""
+    created = []
+
+    def make():
+        stub = factory()
+        created.append(stub)
+        return stub
+
+    return make, created
+
+
+def test_resume_after_ctrl_c_does_only_the_books_that_are_missing(run_cli):
+    run_cli({"stub": lambda: InterruptedOnTheSecondBook(by_isbn=offer(isbns=()))})
+    make, created = counting()
+
+    code, output = run_cli({"stub": make}, BOOKS_CSV, "--resume")
+
+    assert code == 0
+    assert created[0].calls == [("isbn", OTHER_ISBN)]                # the first book was not searched again
+    assert [(r["Title"], r["Status"]) for r in pd.read_csv(output).to_dict("records")] == \
+           [("A", "Available"), ("B", "Available")]
+
+
+def test_resume_of_a_finished_run_does_nothing(run_cli, capsys):
+    run_cli({"stub": finds_everything})
+    make, created = counting()
+
+    code, output = run_cli({"stub": make}, BOOKS_CSV, "--resume")
+
+    assert code == 0 and created == []                               # no store was even started
+    assert len(pd.read_csv(output)) == 2
+    assert "already" in capsys.readouterr().out
+
+
+def test_resume_retries_the_books_that_were_blocked(run_cli):
+    run_cli({"bad": lambda: StubScraper(error=BlockedError("HTTP 403"))})
+
+    code, output = run_cli({"good": finds_everything}, BOOKS_CSV, "--resume")
+
+    results = pd.read_csv(output)
+    assert code == 0
+    assert list(results["Status"]) == ["Available", "Available"]     # the Blocked rows are gone, not duplicated
+    assert list(results["Store"]) == ["Stub", "Stub"]
+
+
+class BlockedOnTheSecondBook(StubScraper):
+    def scrape_by_isbn(self, isbn):
+        if self.calls:
+            raise BlockedError("HTTP 403")
+        return super().scrape_by_isbn(isbn)
+
+
+def test_resume_replaces_the_blocked_rows_without_touching_the_finished_ones(run_cli):
+    run_cli({"stub": lambda: BlockedOnTheSecondBook(by_isbn=offer(isbns=()))})
+
+    code, output = run_cli({"stub": finds_everything}, BOOKS_CSV, "--resume")
+
+    results = pd.read_csv(output)
+    assert code == 0
+    assert list(results["Title"]) == ["A", "B"] and list(results["Status"]) == ["Available", "Available"]
+
+
+def test_keep_previous_rows_replaces_the_output(tmp_path):
+    output = tmp_path / "results.csv"
+    output.write_text("Title,Pages\nold,1\n", encoding="utf-8")
+
+    assert app.keep_previous_rows(str(output), [{"Title": "A", "Pages": "312"}])
+
+    assert list(pd.read_csv(output)["Title"]) == ["A"]
+    assert [p.name for p in tmp_path.iterdir()] == ["results.csv"]        # no temporary file left behind
+
+
+def test_keep_previous_rows_never_damages_the_output_when_it_fails(tmp_path, monkeypatch):
+    output = tmp_path / "results.csv"
+    output.write_text("original", encoding="utf-8")
+
+    def fails_half_way(rows, path):
+        with open(path, "w") as f:
+            f.write("half")
+        return False
+
+    monkeypatch.setattr(app, "save_results", fails_half_way)
+
+    assert app.keep_previous_rows(str(output), [{"Title": "A"}]) is False
+    assert output.read_text() == "original"
+    assert [p.name for p in tmp_path.iterdir()] == ["results.csv"]
+
+
+def test_keep_previous_rows_when_the_output_cannot_be_replaced(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "results.csv"
+    output.write_text("original", encoding="utf-8")
+    monkeypatch.setattr(app.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("locked")))
+
+    assert app.keep_previous_rows(str(output), [{"Title": "A"}]) is False
+
+    assert output.read_text() == "original" and [p.name for p in tmp_path.iterdir()] == ["results.csv"]
+    assert "Could not replace" in capsys.readouterr().out
+
+
+def test_resume_replaces_all_rows_of_a_book_one_store_could_not_read(run_cli):
+    run_cli({"good": finds_everything, "bad": lambda: StubScraper(error=BlockedError("HTTP 403"))})
+
+    code, output = run_cli({"good": finds_everything, "bad": finds_everything}, BOOKS_CSV, "--resume")
+
+    results = pd.read_csv(output)
+    assert code == 0 and len(results) == 4 and set(results["Status"]) == {"Available"}
+
+
+def test_resume_keeps_the_rows_it_does_not_redo_exactly_as_they_were(run_cli):
+    code, output = run_cli({"stub": lambda: StubScraper(by_isbn=offer(isbns=(), link="https://x.test/a", pages=312))})
+    before = pd.read_csv(output, dtype=str, keep_default_na=False)
+
+    run_cli({"stub": finds_everything}, BOOKS_CSV + f"C,Z,9780140449136\n", "--resume")
+
+    after = pd.read_csv(output, dtype=str, keep_default_na=False)
+    assert after.iloc[:2].equals(before)
+    assert list(after["Title"]) == ["A", "B", "C"]
+
+
+def test_resume_without_an_output_file_just_starts(run_cli, capsys):
+    code, output = run_cli({"stub": finds_everything}, BOOKS_CSV, "--resume")
+
+    assert code == 0 and len(pd.read_csv(output)) == 2
+    assert "Nothing to resume" in capsys.readouterr().out
+
+
+def test_resume_does_not_touch_an_output_made_from_another_input(run_cli, capsys):
+    run_cli({"stub": finds_everything})
+
+    code, output = run_cli({"stub": finds_everything}, "Title,Author,ISBN13,Notes\nA,X," + ISBN + ",n\n", "--resume")
+
+    assert code == 1
+    assert "different columns" in capsys.readouterr().out
+    assert len(pd.read_csv(output)) == 2 and "Notes" not in pd.read_csv(output).columns
+
+
+def test_resume_when_no_store_starts_leaves_the_output_alone(run_cli):
+    code, output = run_cli({"good": finds_everything, "bad": lambda: StubScraper(error=BlockedError("HTTP 403"))})
+    before = output.read_bytes()        # has Blocked rows, so a resume would have books to redo
+
+    def broken():
+        raise RuntimeError("no browser")
+
+    code, output = run_cli({"broken": broken}, BOOKS_CSV, "--resume")
+
+    assert code == 1 and output.read_bytes() == before
+
+
+def test_resume_an_unreadable_output_is_an_error_not_an_overwrite(run_cli, tmp_path, capsys):
+    run_cli({"stub": finds_everything})
+    output = tmp_path / "out" / "results.csv"
+    output.write_bytes(b"\xef\xbb\xbf" + b'Title,Store\n"unclosed,quote\n')
+    before = output.read_bytes()
+    capsys.readouterr()
+
+    code, _ = run_cli({"stub": finds_everything}, BOOKS_CSV, "--resume")
+
+    assert code == 1 and output.read_bytes() == before
+    assert "Could not read" in capsys.readouterr().out
+
+
+def test_resume_is_off_by_default():
+    assert app.parse_args(["books.csv"]).resume is False
+    assert app.parse_args(["books.csv", "--resume"]).resume is True
+
+
+def test_resume_with_text_mode_and_pages(run_cli):
+    run_cli({"stub": text_stub}, BOOKS_CSV, "--mode", "text", "--with-pages")
+    make, created = counting(text_stub)
+
+    code, output = run_cli({"stub": make}, BOOKS_CSV + "C,Z,\n", "--mode", "text", "--with-pages", "--resume")
+
+    assert code == 0
+    assert created[0].calls == [("text", "C", "Z")]
+    assert list(pd.read_csv(output)["Pages"]) == [320, 320, 320]

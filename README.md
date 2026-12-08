@@ -55,7 +55,7 @@ python -m bpfetcher input.csv --output results.csv
 
 ```
 bpfetcher [--mode {isbn,text}] [--stores STORE [STORE ...]] [--output FILE]
-          [--no-fallback] [--with-pages] [--no-interactive] input_file
+          [--no-fallback] [--with-pages] [--resume] [--no-interactive] input_file
 ```
 
 | Option             | Default            | Description                                                                          |
@@ -66,6 +66,7 @@ bpfetcher [--mode {isbn,text}] [--stores STORE [STORE ...]] [--output FILE]
 | `--output`         | `data/results.csv` | Where to save the results                                                            |
 | `--no-fallback`    | off                | Do not try the other search mode when nothing is found                               |
 | `--with-pages`     | off                | In text mode, open each book found to fill `Pages` (one extra request per result)    |
+| `--resume`         | off                | Continue a previous run: skip the books already in `--output`, retry the failed ones |
 | `--no-interactive` | off                | Never ask for help (CAPTCHA, IP block): treat it as a failure and move on            |
 
 ### Input CSV
@@ -94,9 +95,23 @@ bpfetcher books.csv --mode text --stores wook bertrand
 bpfetcher books.csv --stores fnac --no-interactive     # unattended run
 bpfetcher books.csv --no-fallback                      # ISBN only, no title + author retry
 bpfetcher books.csv --mode text --with-pages           # also fill the number of pages
+bpfetcher books.csv --resume                           # continue a run that was cut short
 ```
 
-Press `Ctrl+C` at any time: the results collected so far are saved before exiting.
+### Long runs and `--resume`
+
+Each book is written to the output file as soon as every store has answered, not at the end. If the run is cut short (`Ctrl+C`, a crash, a power cut, the laptop going to sleep, a network failure) every finished book is already in the file.
+
+To pick up where it stopped, run the same command again with `--resume`:
+
+- books already in the output are **not searched again**;
+- books that some store could not read (`Blocked`, `Error` or `Skipped` rows) **are retried**, and their old rows are replaced, not duplicated. The retry redoes that book in every store you asked for;
+- books you added to the input file since are searched as new ones;
+- books that are retried or new are added at the end of the file, so the row order can differ from the input.
+
+Use the same options as the first run (`--mode`, `--stores`, ...), because `--resume` decides what is done by book, not by store. If the output was made from an input with different columns, `--resume` stops instead of mixing them: use another `--output`. If the output does not exist yet, `--resume` simply starts a new run.
+
+Without `--resume`, an existing output file is **overwritten** (a warning is printed). On Windows, a CSV that is open in Excel cannot be written to: BPFetcher keeps the rows in memory, warns once, and writes them as soon as the file is free again.
 
 ### Exit codes
 
@@ -158,6 +173,7 @@ There is **one row per store per book**. In text mode a store can return several
 - **Block detection**: an anti-bot challenge page (Cloudflare, DataDome, Imperva...) returned with HTTP 200 is reported as `Blocked`, not as a book that does not exist.
 - **Smart matching**: results are validated with normalized titles and authors. Subtitles count, so a different book of the same series, sequels and box sets are discarded, while edition notes ("Edição Especial") and a missing subtitle are accepted. If a text search query finds only different books, the next query is tried.
 - **ISBN check**: in ISBN mode, if the store page declares an ISBN that is not the one you asked for, the result is discarded.
+- **Incremental output**: results are appended to the CSV book by book (see [Long runs and `--resume`](#long-runs-and---resume)).
 - **Fallbacks**: if the ISBN finds nothing, title + author is tried (and vice versa); a store that fails repeatedly is skipped for the rest of the run.
 
 <br />
