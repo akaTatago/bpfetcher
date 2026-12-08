@@ -37,6 +37,10 @@ def parse_args(argv=None):
     parser.add_argument('--no-fallback', action='store_true',
                         help='Do not try the other search mode (ISBN <-> Title + Author) when nothing is found')
 
+    parser.add_argument('--with-pages', action='store_true',
+                        help='In text mode, open the page of each book found to fill the "Pages" column '
+                             '(one extra request per result: slower, and Fnac may ask for a CAPTCHA more often)')
+
     parser.add_argument('--no-interactive', action='store_true',
                         help='Never ask for help (CAPTCHA, IP block): treat it as a failure and move on')
 
@@ -71,11 +75,41 @@ def _by_text(scraper, book):
     return scraper.search_by_text(title, author) if title and author else []
 
 
-def scrape_book(scraper, book, mode, fallback=True):
+def fill_pages(scraper, offers):
+    """Open the product page of each offer without a page count and copy the count from it.
+
+    A results card never shows the pages, only the product page does. This is an extra request per
+    offer, and it is optional: the offers were already found, so when it fails they are kept as
+    they are (without pages) and the run goes on.
+    """
+    for offer in offers:
+        if offer.pages is not None or not offer.link:
+            continue
+
+        try:
+            page = scraper.scrape_product_page(offer.link)
+
+        except ScraperError as e:
+            # Blocked or unreachable: asking again for the next edition would only get the same answer
+            console.print(f"[yellow]{scraper.store_name}: could not get the page count ({escape(str(e))})[/yellow]")
+            break
+
+        except Exception as e:
+            console.print(f"[yellow]{scraper.store_name}: could not read the page count of "
+                          f"{escape(offer.title_found)} ({escape(str(e))})[/yellow]")
+            continue
+
+        if page and page.pages:
+            offer.pages = page.pages
+
+
+def scrape_book(scraper, book, mode, fallback=True, with_pages=False):
     """Run one scraper on one book. Returns a list of BookOffer (empty if nothing was found).
 
     With `fallback`, if the first search mode finds nothing the other one is tried
     (ISBN <-> Title + Author), as long as the CSV has the data for it.
+    With `with_pages`, the results of a text search get their page count from the product page.
+    (An ISBN search already ends on the product page, so it needs no extra request.)
     """
     methods = [_by_isbn, _by_text]
     if mode == 'text':
@@ -84,11 +118,13 @@ def scrape_book(scraper, book, mode, fallback=True):
     for method in methods if fallback else methods[:1]:
         offers = method(scraper, book)
         if offers:
+            if with_pages and method is _by_text:
+                fill_pages(scraper, offers)
             return offers
     return []
 
 
-def run_store(scraper, book, mode, fallback=True):
+def run_store(scraper, book, mode, fallback=True, with_pages=False):
     """Run one store on one book. Always returns at least one BookOffer: the offers
     found, or a placeholder row saying why there is none (not found, blocked, error, skipped)."""
     name = scraper.store_name
@@ -97,7 +133,7 @@ def run_store(scraper, book, mode, fallback=True):
         return [BookOffer.missing(name, Status.SKIPPED)]
 
     try:
-        offers = scrape_book(scraper, book, mode, fallback)
+        offers = scrape_book(scraper, book, mode, fallback, with_pages)
 
     except ScraperError as e:
         scraper.record_failure()
@@ -213,10 +249,10 @@ def main(argv=None):
                     progress.update(task, description=f"[dodger_blue1]{escape(book_label(book, args.mode))}")
 
                     # Request-based scrapers run in worker threads, starting right away...
-                    jobs = [executor.submit(run_store, s, book, args.mode, fallback) for s in fast_scrapers]
+                    jobs = [executor.submit(run_store, s, book, args.mode, fallback, args.with_pages) for s in fast_scrapers]
 
                     # ...while browser scrapers run here, since a browser can't be shared between threads.
-                    browser_offers = [o for s in browser_scrapers for o in run_store(s, book, args.mode, fallback)]
+                    browser_offers = [o for s in browser_scrapers for o in run_store(s, book, args.mode, fallback, args.with_pages)]
                     fast_offers = [o for job in jobs for o in job.result()]
 
                     # One row per offer found; a store with none gets a single row saying why

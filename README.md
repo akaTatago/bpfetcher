@@ -55,7 +55,7 @@ python -m bpfetcher input.csv --output results.csv
 
 ```
 bpfetcher [--mode {isbn,text}] [--stores STORE [STORE ...]] [--output FILE]
-          [--no-fallback] [--no-interactive] input_file
+          [--no-fallback] [--with-pages] [--no-interactive] input_file
 ```
 
 | Option             | Default            | Description                                                                          |
@@ -65,6 +65,7 @@ bpfetcher [--mode {isbn,text}] [--stores STORE [STORE ...]] [--output FILE]
 | `--stores`         | `all`              | Any of `wook`, `bertrand`, `fnac`, `almedina`, or `all`                              |
 | `--output`         | `data/results.csv` | Where to save the results                                                            |
 | `--no-fallback`    | off                | Do not try the other search mode when nothing is found                               |
+| `--with-pages`     | off                | In text mode, open each book found to fill `Pages` (one extra request per result)    |
 | `--no-interactive` | off                | Never ask for help (CAPTCHA, IP block): treat it as a failure and move on            |
 
 ### Input CSV
@@ -92,6 +93,7 @@ Any other columns are kept and copied to the output. If the CSV has both an ISBN
 bpfetcher books.csv --mode text --stores wook bertrand
 bpfetcher books.csv --stores fnac --no-interactive     # unattended run
 bpfetcher books.csv --no-fallback                      # ISBN only, no title + author retry
+bpfetcher books.csv --mode text --with-pages           # also fill the number of pages
 ```
 
 Press `Ctrl+C` at any time: the results collected so far are saved before exiting.
@@ -125,11 +127,13 @@ A CSV with your input columns followed by:
 | `Author Found` | Author(s) as shown by the store                          |
 | `Status`       | See below                                                |
 | `Price`        | Current price in €                                       |
-| `Pages`        | Number of pages, when the store provides it              |
+| `Pages`        | Number of pages, when the store provides it (see below)  |
 | `On Sale`      | `Yes` if the price is discounted                         |
 | `Link`         | Link to the book on the store                            |
 
 If your input already has a column with one of these names (for example `Status` or `Price`), it is kept as `Input Status`, `Input Price`, etc., so your data is never overwritten.
+
+**About `Pages`:** a store's results list never shows the number of pages, only the page of each book does. An ISBN search ends on that page, so it fills `Pages` for free. A text search only sees the results list, so `Pages` is empty unless you pass `--with-pages`, which opens the page of each book found (one extra request per result). It is off by default because it makes the run slower, and on Fnac, which is driven by a real browser, it also makes a CAPTCHA more likely. If one of those pages cannot be opened the book is kept, only without `Pages`, and a warning is printed.
 
 There is **one row per store per book**. In text mode a store can return several rows for the same book (one per matching edition).
 
@@ -181,6 +185,9 @@ BPFetcher/
 ├── tests/
 │   ├── fixtures/              # Saved store pages (product, results, no results)
 │   └── test_*.py
+├── tools/
+│   ├── save_fixture.py        # Save a real store page as a test fixture
+│   └── inspect_fixtures.py    # Summarise what the parsers read from the fixtures
 └── .github/workflows/         # Tests (Python 3.10-3.13) and weekly live check
 ```
 

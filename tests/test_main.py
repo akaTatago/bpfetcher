@@ -20,9 +20,10 @@ class StubScraper:
     MAX_FAILURES_IN_A_ROW = 3
     requires_browser = False
 
-    def __init__(self, by_isbn=None, by_text=None, error=None):
+    def __init__(self, by_isbn=None, by_text=None, error=None, product_pages=None):
         self._by_isbn, self._by_text, self._error = by_isbn, by_text or [], error
-        self.calls, self.failures_in_a_row = [], 0
+        self._product_pages = product_pages or {}      # url -> BookOffer, an exception to raise, or None
+        self.calls, self.page_calls, self.failures_in_a_row = [], [], 0
 
     @property
     def disabled(self):
@@ -49,9 +50,25 @@ class StubScraper:
             raise self._error
         return self._by_text
 
+    def scrape_product_page(self, url):
+        self.page_calls.append(url)
+        result = self._product_pages.get(url)
+        if isinstance(result, BaseException):
+            raise result
+        return result
 
-def offer(isbns=(ISBN,), title="A"):
-    return BookOffer("Stub", title, "X", price=10.0, status=Status.AVAILABLE, isbns_found=isbns)
+
+def offer(isbns=(ISBN,), title="A", link="", pages=None):
+    return BookOffer("Stub", title, "X", price=10.0, status=Status.AVAILABLE, isbns_found=isbns, link=link, pages=pages)
+
+
+def card(n=1, pages=None):
+    """A result as a results page gives it: it has a link to the product page and (usually) no page count."""
+    return offer(title="A", link=f"https://store.test/book-{n}", pages=pages)
+
+
+def product_page(n=1, pages=320):
+    return offer(title="A", link=f"https://store.test/book-{n}", pages=pages)
 
 
 # ------------------------------------------------------------------ _by_isbn
@@ -165,6 +182,183 @@ def test_a_success_resets_the_failure_count():
     app.run_store(scraper, BOOK, "isbn")
 
     assert scraper.failures_in_a_row == 0
+
+
+# ------------------------------------------------------------------ --with-pages
+
+def test_fill_pages_copies_the_page_count_from_the_product_page():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": product_page(1, pages=320)})
+    offers = [card(1)]
+
+    app.fill_pages(scraper, offers)
+
+    assert offers[0].pages == 320
+    assert scraper.page_calls == ["https://store.test/book-1"]
+
+
+def test_fill_pages_only_changes_the_page_count():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": BookOffer(
+        "Stub", "Another title", "Y", price=99.0, pages=320, status=Status.UNAVAILABLE, on_sale=True)})
+    offers = [card(1)]
+
+    app.fill_pages(scraper, offers)
+
+    assert (offers[0].title_found, offers[0].price, offers[0].status, offers[0].on_sale) == \
+           ("A", 10.0, Status.AVAILABLE, False)
+
+
+def test_fill_pages_does_not_open_pages_it_does_not_need():
+    scraper = StubScraper()
+    offers = [card(1, pages=250), offer(link="")]      # one already has pages, the other has nowhere to go
+
+    app.fill_pages(scraper, offers)
+
+    assert scraper.page_calls == []
+    assert offers[0].pages == 250
+
+
+def test_fill_pages_when_the_page_has_no_page_count():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": product_page(1, pages=None)})
+    offers = [card(1), card(2)]                         # the second page cannot be read at all
+
+    app.fill_pages(scraper, offers)
+
+    assert [o.pages for o in offers] == [None, None]
+    assert len(scraper.page_calls) == 2
+
+
+def test_fill_pages_a_page_count_of_zero_is_not_a_page_count():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": product_page(1, pages=0)})
+    offers = [card(1)]
+
+    app.fill_pages(scraper, offers)
+
+    assert offers[0].pages is None
+
+
+def test_fill_pages_fills_each_edition():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": product_page(1, pages=100),
+                                         "https://store.test/book-2": product_page(2, pages=200)})
+    offers = [card(1), card(2)]
+
+    app.fill_pages(scraper, offers)
+
+    assert [o.pages for o in offers] == [100, 200]
+
+
+def test_fill_pages_a_blocked_page_keeps_the_offers_and_stops_asking(capsys):
+    scraper = StubScraper(product_pages={"https://store.test/book-1": BlockedError("HTTP 403"),
+                                         "https://store.test/book-2": product_page(2)})
+    offers = [card(1), card(2)]
+
+    app.fill_pages(scraper, offers)
+
+    assert [o.pages for o in offers] == [None, None]
+    assert scraper.page_calls == ["https://store.test/book-1"]      # a blocked store is not asked again
+    assert "page count" in capsys.readouterr().out
+    assert scraper.failures_in_a_row == 0                           # the book itself was found: not a store failure
+
+
+def test_fill_pages_a_parser_bug_keeps_the_offers_and_goes_on():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": AttributeError("the HTML changed"),
+                                         "https://store.test/book-2": product_page(2, pages=200)})
+    offers = [card(1), card(2)]
+
+    app.fill_pages(scraper, offers)
+
+    assert [o.pages for o in offers] == [None, 200]
+
+
+def test_fill_pages_does_not_swallow_ctrl_c():
+    scraper = StubScraper(product_pages={"https://store.test/book-1": KeyboardInterrupt()})
+
+    with pytest.raises(KeyboardInterrupt):
+        app.fill_pages(scraper, [card(1)])
+
+
+def text_scraper():
+    return StubScraper(by_text=[card(1)], product_pages={"https://store.test/book-1": product_page(1, pages=320)})
+
+
+def test_without_the_option_no_product_page_is_opened():
+    scraper = text_scraper()
+
+    offers = app.scrape_book(scraper, BOOK, "text")
+
+    assert scraper.page_calls == [] and offers[0].pages is None
+
+
+def test_with_the_option_text_results_get_their_pages():
+    scraper = text_scraper()
+
+    offers = app.scrape_book(scraper, BOOK, "text", with_pages=True)
+
+    assert [o.pages for o in offers] == [320]
+
+
+def test_with_the_option_the_text_fallback_also_gets_pages():
+    scraper = StubScraper(by_isbn=None, by_text=[card(1)],
+                          product_pages={"https://store.test/book-1": product_page(1, pages=320)})
+
+    offers = app.scrape_book(scraper, BOOK, "isbn", with_pages=True)
+
+    assert [o.pages for o in offers] == [320]
+
+
+def test_isbn_results_are_not_reopened():
+    """An ISBN search already ends on the product page: asking for it again would be a wasted request."""
+    scraper = StubScraper(by_isbn=offer(isbns=(), link="https://store.test/book-1"),
+                          product_pages={"https://store.test/book-1": product_page(1)})
+
+    offers = app.scrape_book(scraper, BOOK, "isbn", with_pages=True)
+
+    assert scraper.page_calls == [] and offers[0].pages is None
+
+
+def test_nothing_found_means_no_page_requests():
+    scraper = StubScraper()
+
+    assert app.scrape_book(scraper, BOOK, "text", with_pages=True) == []
+    assert scraper.page_calls == []
+
+
+def test_run_store_passes_the_option_on():
+    scraper = text_scraper()
+
+    rows = app.run_store(scraper, BOOK, "text", with_pages=True)
+
+    assert [r.pages for r in rows] == [320]
+
+
+def test_with_pages_is_off_by_default():
+    assert app.parse_args(["books.csv"]).with_pages is False
+    assert app.parse_args(["books.csv", "--with-pages"]).with_pages is True
+
+
+def test_a_blocked_product_page_does_not_discard_the_book(capsys):
+    scraper = StubScraper(by_text=[card(1)], product_pages={"https://store.test/book-1": NetworkError("timeout")})
+
+    rows = app.run_store(scraper, BOOK, "text", with_pages=True)
+
+    assert [(r.status, r.pages) for r in rows] == [(Status.AVAILABLE, None)]
+    assert scraper.failures_in_a_row == 0
+
+
+def test_real_scraper_with_pages(almedina, serve, fixture_html):
+    """A real Almedina results card has no page count; its product page has one (400)."""
+    serve(almedina, {
+        "/catalogsearch/result/": fixture_html("almedina", "results"),
+        "alvorada-vermelha-1766023266.html": fixture_html("almedina", "product"),
+    })
+
+    without = app.scrape_book(almedina, {"Title": "Alvorada Vermelha", "Author": "Pierce Brown"}, "text")
+    assert [o.pages for o in without] == [None]
+    assert almedina.requested and not any(".html" in url for url in almedina.requested)
+
+    with_pages = app.scrape_book(almedina, {"Title": "Alvorada Vermelha", "Author": "Pierce Brown"}, "text",
+                                 with_pages=True)
+    assert [o.pages for o in with_pages] == [400]
+    assert almedina.requested[-1] == "https://www.almedina.net/alvorada-vermelha-1766023266.html"
 
 
 # ------------------------------------------------------------------ report_problems
@@ -305,6 +499,48 @@ def test_ctrl_c_exits_130_and_keeps_what_was_collected(run_cli):
 
     assert code == 130
     assert len(pd.read_csv(output)) == 1       # the first book was saved
+
+
+def text_stub():
+    return StubScraper(by_text=[card(1)], product_pages={"https://store.test/book-1": product_page(1, pages=320)})
+
+
+def test_cli_with_pages_fills_the_pages_column(run_cli):
+    code, output = run_cli({"stub": text_stub}, BOOKS_CSV, "--mode", "text", "--with-pages")
+
+    assert code == 0
+    assert list(pd.read_csv(output)["Pages"]) == [320, 320]
+
+
+def test_cli_with_pages_also_works_for_browser_stores(run_cli):
+    """Browser stores (Fnac) run in the main thread, a different code path from the request-based ones."""
+    def browser_stub():
+        scraper = text_stub()
+        scraper.requires_browser = True
+        return scraper
+
+    code, output = run_cli({"stub": browser_stub}, BOOKS_CSV, "--mode", "text", "--with-pages")
+
+    assert code == 0
+    assert list(pd.read_csv(output)["Pages"]) == [320, 320]
+
+
+def test_cli_without_the_option_leaves_pages_empty(run_cli):
+    code, output = run_cli({"stub": text_stub}, BOOKS_CSV, "--mode", "text")
+
+    assert code == 0
+    assert pd.read_csv(output)["Pages"].isna().all()
+
+
+def test_cli_a_failed_page_lookup_keeps_the_rows_and_exits_0(run_cli):
+    def blocked_pages():
+        return StubScraper(by_text=[card(1)], product_pages={"https://store.test/book-1": BlockedError("HTTP 403")})
+
+    code, output = run_cli({"stub": blocked_pages}, BOOKS_CSV, "--mode", "text", "--with-pages")
+
+    results = pd.read_csv(output)
+    assert code == 0                                    # the books were read: only the page count is missing
+    assert list(results["Status"]) == ["Available", "Available"] and results["Pages"].isna().all()
 
 
 def test_invalid_arguments_exit_2():
