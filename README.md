@@ -168,7 +168,7 @@ There is **one row per store per book**. In text mode a store can return several
 ## How it works
 
 - **Request-based stores** (Wook, Bertrand, Almedina) use `curl-cffi` with browser impersonation and run concurrently, with a randomized delay between requests to the same domain.
-- **Fnac** has anti-bot protection (DataDome), so it is driven with a real browser through `patchright`. The browser window opens visibly; if a CAPTCHA or IP block appears you are asked to solve it, unless you pass `--no-interactive`. Its session is stored in `.fnac_browser_profile/`.
+- **Fnac** has anti-bot protection (DataDome), so it is driven with a real browser through `patchright`. The browser window opens visibly; if a CAPTCHA or IP block appears you are asked to solve it, unless you pass `--no-interactive`. While it waits for you, the progress bar is paused so it does not redraw over the message or over what you type, and it comes back afterwards. Its session is stored in `.fnac_browser_profile/`.
 - **Retries**: network errors, HTTP 5xx and 429 are retried up to 2 times with exponential backoff (and `Retry-After` is respected). 403 is not retried.
 - **Block detection**: an anti-bot challenge page (Cloudflare, DataDome, Imperva...) returned with HTTP 200 is reported as `Blocked`, not as a book that does not exist.
 - **Smart matching**: results are validated with normalized titles and authors. Subtitles count, so a different book of the same series, sequels and box sets are discarded, while edition notes ("Edição Especial") and a missing subtitle are accepted. If a text search query finds only different books, the next query is tried.
@@ -197,7 +197,8 @@ BPFetcher/
 │   │   └── almedina.py
 │   └── utils/
 │       ├── scraping_helper.py # HTTP with retries, parsing helpers
-│       └── csv_helper.py      # CSV loading/saving, ISBN validation
+│       ├── csv_helper.py      # CSV loading/saving, ISBN validation
+│       └── ui.py              # Terminal output shared by the CLI and the scrapers
 ├── tests/
 │   ├── fixtures/              # Saved store pages (product, results, no results)
 │   └── test_*.py

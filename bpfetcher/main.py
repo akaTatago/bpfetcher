@@ -3,19 +3,19 @@ import os
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from rich.console import Console
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeRemainingColumn
 
 from bpfetcher.errors import BlockedError, ScraperError
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.scrapers import SCRAPERS
+from bpfetcher.utils import ui
 from bpfetcher.utils.csv_helper import (
     ResultsWriter, load_books, load_results, save_results, build_row,
     book_isbn, book_title, book_author, book_label, book_key,
 )
 
-console = Console()
+console = ui.console      # the same one the scrapers use, so their messages and the progress bar share the screen
 
 # Exit codes (argparse itself exits with 2 on invalid arguments)
 EXIT_OK = 0                 # finished, saved, every store was read
@@ -336,6 +336,7 @@ def main(argv=None):
             console=console
         ) as progress:
 
+            ui.attach_progress(progress)      # a store that needs the user (CAPTCHA) stops the bar while it asks
             task = progress.add_task("[dodger_blue1]Starting...", total=len(books))
 
             with ThreadPoolExecutor(max_workers=max(len(fast_scrapers), 1)) as executor:
@@ -364,6 +365,7 @@ def main(argv=None):
         console.print("\n[bold red]Process interrupted by user.[/bold red]")
 
     finally:
+        ui.detach_progress()
         # Write first: a failure while closing the browser must never lose the results.
         saved = finish_output(writer, completed)
         report_problems(results)

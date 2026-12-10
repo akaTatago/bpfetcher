@@ -11,6 +11,7 @@ from bpfetcher.utils.scraping_helper import (
     is_available, join_authors, parse_jsonld_product, parse_offer, parse_int
 )
 from bpfetcher.errors import BlockedError, NetworkError, ScraperError
+from bpfetcher.utils import ui
 
 RESTRICTED_TEXTS = ("O acesso está temporariamente restrito", "Access is temporarily restricted")
 
@@ -25,7 +26,7 @@ class FnacScraper(BaseScraper):
         self._init_browser()
 
     def _init_browser(self):
-        print("\n[Fnac] Starting browser session...")
+        ui.say("\n[Fnac] Starting browser session...")
         profile_dir = os.path.join(os.getcwd(), ".fnac_browser_profile")
         os.makedirs(profile_dir, exist_ok=True)
 
@@ -87,10 +88,9 @@ class FnacScraper(BaseScraper):
         if not self.interactive:
             raise BlockedError("Fnac: IP temporarily restricted (DataDome)")
 
-        print("\n[Fnac] Blocked by DataDome (IP temporarily restricted).")
-        print("[Fnac] Please switch network/IP (e.g., router restart or hotspot) and press ENTER to retry...")
         try:
-            input()
+            ui.ask_enter("\n[Fnac] Blocked by DataDome (IP temporarily restricted).",
+                         "[Fnac] Please switch network/IP (e.g., router restart or hotspot) and press ENTER to retry...")
         except EOFError:
             raise BlockedError("Fnac: IP temporarily restricted (no terminal to ask the user)")
 
@@ -105,7 +105,7 @@ class FnacScraper(BaseScraper):
         if not self.interactive:
             raise BlockedError("Fnac: CAPTCHA (run without --no-interactive to solve it)")
 
-        print("\n[Fnac] CAPTCHA detected! Please solve it in the browser window...")
+        ui.say("\n[Fnac] CAPTCHA detected! Please solve it in the browser window...", style="yellow")
         try:
             self.page.wait_for_selector("article.Article-itemGroup, .f-productHeader, header", timeout=120000)
         except Exception:

@@ -7,6 +7,7 @@ import pytest
 from bpfetcher import main as app
 from bpfetcher.errors import BlockedError, NetworkError
 from bpfetcher.models import BookOffer, Status
+from bpfetcher.utils import ui
 from bpfetcher.utils.csv_helper import build_row
 
 from conftest import ISBN, OTHER_ISBN
@@ -843,3 +844,49 @@ def test_resume_with_text_mode_and_pages(run_cli):
     assert code == 0
     assert created[0].calls == [("text", "C", "Z")]
     assert list(pd.read_csv(output)["Pages"]) == [320, 320, 320]
+
+
+# ------------------------------------------------------------------ progress bar and asking for help
+
+class AsksForHelp(StubScraper):
+    """A store that, like Fnac with a CAPTCHA, needs the user's ENTER in the middle of a run."""
+
+    def scrape_by_isbn(self, isbn):
+        ui.ask_enter("[Stub] Please do something and press ENTER...")
+        return super().scrape_by_isbn(isbn)
+
+
+def test_the_progress_bar_is_known_to_the_ui_during_the_run_and_forgotten_after(run_cli):
+    during = []
+
+    class Spy(StubScraper):
+        def scrape_by_isbn(self, isbn):
+            bar = ui.current_progress()
+            during.append(bar is not None and bar.live.is_started)
+            return super().scrape_by_isbn(isbn)
+
+    code, output = run_cli({"stub": lambda: Spy(by_isbn=offer(isbns=()))})
+
+    assert during == [True, True]
+    assert ui.current_progress() is None
+
+
+def test_the_progress_bar_is_forgotten_after_ctrl_c_too(run_cli):
+    run_cli({"stub": lambda: InterruptedOnTheSecondBook(by_isbn=offer(isbns=()))})
+
+    assert ui.current_progress() is None
+
+
+def test_a_store_asking_for_help_stops_the_bar_while_the_user_answers(run_cli, monkeypatch):
+    states = []
+
+    def enter(*args):
+        states.append(ui.current_progress().live.is_started)
+        return ""
+
+    monkeypatch.setattr("builtins.input", enter)
+
+    code, output = run_cli({"stub": lambda: AsksForHelp(by_isbn=offer(isbns=()))})
+
+    assert code == 0 and len(pd.read_csv(output)) == 2
+    assert states == [False, False]                  # asked once per book, bar stopped each time
