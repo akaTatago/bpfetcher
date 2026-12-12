@@ -18,13 +18,22 @@ class WookScraper(BaseScraper):
             return None
 
         right_flex = soup.find("div", class_="right d-flex flex-column")
+        wook_sale = soup.find("div", class_="wook-container") or right_flex     # what Wook itself sells
 
         offer = BookOffer.from_jsonld(self.store_name, data, url)
         offer.on_sale = bool(soup.find("s", class_="text-red text-align-right"))
         offer.status = Status.from_bool(
             right_flex and right_flex.find("span", class_="price text-black text-align-right")
+            and not self._is_sold_out(wook_sale)
         )
         return offer
+
+    @staticmethod
+    def _is_sold_out(wook_sale):
+        """Wook keeps showing the price of a book it has no stock of, and replaces the buy button with
+        "ESGOTADO OU NÃO DISPONÍVEL" (plus an alert to be told when it is back). A book that only other sellers
+        have (the "MARKETPLACE" tab) is the same on Wook's own tab: Wook does not have it."""
+        return "esgotado" in wook_sale.get_text(" ").lower()
 
     def _search_url(self, query):
         return f"{self.base_url}/pesquisa?keyword={urllib.parse.quote(query)}"

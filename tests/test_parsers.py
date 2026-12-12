@@ -42,6 +42,63 @@ def test_wook_product_page_without_price_box_is_unavailable(wook, fixture_html):
     assert offer.status is Status.UNAVAILABLE
 
 
+# Wook keeps the price on a book it has no stock of: only the "ESGOTADO OU NÃO DISPONÍVEL" text tells.
+# product_unavailable (Belos Cavalos) and product_unavailable_2 (Heat 2) are sold out everywhere;
+# product_marketplace_only (Filhos de Duna) is sold out at Wook but another seller has it (tab "MARKETPLACE(1)").
+WOOK_SOLD_OUT = [
+    ("product_unavailable", "Belos Cavalos", 17.60, "9789896412098"),
+    ("product_unavailable_2", "Heat 2", 15.92, "9788491398073"),
+    ("product_marketplace_only", "Filhos de Duna", 17.60, "9789897832550"),
+]
+
+
+@pytest.mark.parametrize("name, title, price, isbn", WOOK_SOLD_OUT)
+def test_wook_sold_out_book_is_unavailable_even_though_the_price_is_shown(wook, fixture_soup, name, title, price, isbn):
+    offer = wook._parse_product_page(fixture_soup("wook", name), "https://www.wook.pt/livro/x")
+
+    assert offer.title_found == title and offer.isbns_found == (isbn,)
+    assert offer.status is Status.UNAVAILABLE
+    assert offer.price == price                  # the listed price is kept, as for any other store
+
+
+@pytest.mark.parametrize("name", [n for n, *_ in WOOK_SOLD_OUT])
+def test_wook_sold_out_text_is_what_decides(wook, fixture_html, name):
+    html = fixture_html("wook", name)
+    assert "ESGOTADO OU NÃO DISPONÍVEL" in html, "Wook changed the sold-out text: look for the new one in the page"
+
+    offer = wook._parse_product_page(make_soup(html.replace("ESGOTADO OU NÃO DISPONÍVEL", "")), "https://www.wook.pt/x")
+
+    assert offer.status is Status.AVAILABLE      # nothing else on the page says it is sold out
+
+
+def test_wook_marketplace_tab_does_not_make_a_book_available(wook, fixture_html):
+    html = fixture_html("wook", "product_marketplace_only")
+    assert "MARKETPLACE(1)" in html, "Wook changed the marketplace tab"
+
+    offer = wook._parse_product_page(make_soup(html), "https://www.wook.pt/livro/x")
+
+    assert offer.status is Status.UNAVAILABLE
+
+
+def test_wook_sold_out_text_is_also_found_without_the_wook_tab(wook, fixture_soup):
+    """If Wook drops the "wook-container" block, the whole price column is searched instead."""
+    soup = fixture_soup("wook", "product")
+    for container in soup.find_all("div", class_="wook-container"):
+        container["class"] = ["renamed"]                    # as if the page had never had it
+    assert soup.find("div", class_="wook-container") is None
+    soup.find("div", class_="right d-flex flex-column").append(make_soup("<span>Esgotado</span>").span)
+
+    assert wook._parse_product_page(soup, "https://www.wook.pt/livro/x").status is Status.UNAVAILABLE
+
+
+def test_wook_isbn_search_of_a_sold_out_book(wook, serve, fixture_html):
+    serve(wook, {"/pesquisa?keyword=": fixture_html("wook", "product_unavailable")})
+
+    offer = wook.scrape_by_isbn("9789896412098")
+
+    assert offer.status is Status.UNAVAILABLE and offer.price == 17.60
+
+
 def test_wook_results(wook, fixture_soup):
     cards = wook._find_cards(fixture_soup("wook", "results"))
     offers = [wook._parse_card(c) for c in cards]
