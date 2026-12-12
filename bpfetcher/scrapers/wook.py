@@ -4,6 +4,13 @@ from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils.scraping_helper import clean_text, clean_price, normalize_isbn, parse_jsonld_product
 
 
+# Wook sells other things besides the paper book, with other prices: they are not what we are looking for
+OTHER_FORMATS = ("/ebook/", "/audiolivro/")
+
+# What a results card says in its stock line when only other sellers (the marketplace) have the book
+MARKETPLACE_ONLY = "disponível"
+
+
 class WookScraper(BaseScraper):
     def __init__(self):
         super().__init__("Wook", "https://www.wook.pt")
@@ -49,8 +56,13 @@ class WookScraper(BaseScraper):
         return link_tag["href"] if link_tag else ""
 
     def _find_cards(self, soup):
-        # Wook lists ebooks (/ebook/...) among the books: another product, with another price
-        return [c for c in self._all_cards(soup) if "/ebook/" not in self._card_link(c)]
+        # Wook lists ebooks and audiobooks among the books: other products, with other prices
+        return [c for c in self._all_cards(soup) if not any(f in self._card_link(c) for f in OTHER_FORMATS)]
+
+    @staticmethod
+    def _card_availability(card):
+        """The stock line of a results card ("EM STOCK", "ESGOTADO OU NÃO DISPONÍVEL", "DISPONÍVEL"...), lower case."""
+        return (clean_text(card.find("div", class_="availability")) or "").casefold()
 
     def _is_product_page(self, soup):
         # With a single result Wook goes straight to the product page
@@ -69,12 +81,16 @@ class WookScraper(BaseScraper):
         price_tag = card.find("span", class_="pvp")
         price = clean_price(price_tag.find("span", class_="font-bold")) if price_tag else None
 
+        availability = self._card_availability(card)
+        if availability == MARKETPLACE_ONLY:
+            price = None            # Wook has none: the price on the card is a seller's, not Wook's
+
         return BookOffer(
             store=self.store_name,
             title_found=clean_text(title_tag),
             author_found=clean_text(author_tag),
             price=price,
             on_sale=bool(price_tag and price_tag.find("s", class_="text-red")),
-            status=Status.from_bool(price),
+            status=Status.from_bool(price and "esgotado" not in availability),
             link=self.absolute_url(link_tag["href"])
         )

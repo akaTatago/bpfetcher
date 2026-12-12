@@ -112,7 +112,8 @@ def test_wook_results(wook, fixture_soup):
     assert first.author_found == "Pierce Brown"
     assert first.price == 16.72 and first.on_sale is True and first.status is Status.AVAILABLE
     assert first.link == "https://www.wook.pt/livro/alvorada-vermelha-pierce-brown/32925343"
-    assert filho.price == 14.5 and filho.on_sale is False
+    assert filho.on_sale is False
+    assert filho.status is Status.UNAVAILABLE and filho.price is None      # only marketplace sellers have it
 
 
 def test_wook_card_without_a_price_is_unavailable(wook, fixture_soup):
@@ -122,6 +123,86 @@ def test_wook_card_without_a_price_is_unavailable(wook, fixture_soup):
     offer = wook._parse_card(card)
 
     assert offer.price is None and offer.status is Status.UNAVAILABLE
+
+
+# The stock line of a results card says what the card is about: "EM STOCK" (Wook has it), "ESGOTADO OU NÃO
+# DISPONÍVEL" (sold out) or a bare "DISPONÍVEL" (only other sellers, the marketplace, have it: the price on the
+# card is theirs, not Wook's). results_unavailable and results_marketplace are searches for a sold-out book and
+# for one that only the marketplace has.
+def test_wook_card_in_stock(wook, fixture_soup):
+    card = wook._find_cards(fixture_soup("wook", "results"))[0]
+    assert wook._card_availability(card) == "em stock", "Wook changed the stock line of the cards"
+
+    offer = wook._parse_card(card)
+
+    assert offer.status is Status.AVAILABLE and offer.price == 16.72
+
+
+def test_wook_sold_out_card_is_unavailable_and_keeps_the_wook_price(wook, fixture_soup):
+    card = wook._find_cards(fixture_soup("wook", "results_unavailable"))[0]
+    assert wook._card_availability(card) == "esgotado ou não disponível", "Wook changed the stock line of the cards"
+
+    offer = wook._parse_card(card)
+
+    assert (offer.title_found, offer.status, offer.price) == ("Belos Cavalos", Status.UNAVAILABLE, 17.6)
+
+
+@pytest.mark.parametrize("page, index", [
+    ("results", 2), ("results", 3), ("results_marketplace", 0), ("results_unavailable", 1),
+])
+def test_wook_card_only_in_the_marketplace_is_unavailable_without_a_price(wook, fixture_soup, page, index):
+    card = wook._find_cards(fixture_soup("wook", page))[index]
+    assert wook._card_availability(card) == "disponível", "Wook changed the stock line of the cards"
+
+    offer = wook._parse_card(card)
+
+    assert offer.status is Status.UNAVAILABLE and offer.price is None       # the price shown is a seller's
+
+
+@pytest.mark.parametrize("stock_line, status, price", [
+    ("EM STOCK", Status.AVAILABLE, 16.72),
+    ("ESGOTADO OU NÃO DISPONÍVEL", Status.UNAVAILABLE, 16.72),
+    ("DISPONÍVEL", Status.UNAVAILABLE, None),
+    ("Disponível em 3 dias", Status.AVAILABLE, 16.72),          # any other wording is left as a book Wook has
+    (None, Status.AVAILABLE, 16.72),                            # no stock line at all: the price decides
+])
+def test_wook_card_stock_line_decides(wook, fixture_soup, stock_line, status, price):
+    card = wook._find_cards(fixture_soup("wook", "results"))[0]
+    line = card.find("div", class_="availability")
+    if stock_line is None:
+        line.decompose()
+    else:
+        line.string = stock_line
+
+    offer = wook._parse_card(card)
+
+    assert (offer.status, offer.price) == (status, price)
+
+
+def test_wook_results_skip_audiobooks_too(wook, fixture_html):
+    html = fixture_html("wook", "results_marketplace")
+    assert "/audiolivro/" in html and "/ebook/" in html, "the page should mix an ebook and an audiobook with the book"
+
+    cards = wook._find_cards(make_soup(html))
+
+    assert [wook._card_link(c) for c in cards] == ["/livro/filhos-de-duna-frank-herbert/27162075"]
+
+
+def test_wook_text_search_for_a_book_only_the_marketplace_has(wook, serve, fixture_html):
+    serve(wook, {"/pesquisa": fixture_html("wook", "results_marketplace")})
+
+    offers = wook.search_by_text("Filhos de Duna", "Frank Herbert")
+
+    # one row: not the ebook or the audiobook, and not available (Wook does not have it)
+    assert [(o.title_found, o.status, o.price) for o in offers] == [("Filhos de Duna", Status.UNAVAILABLE, None)]
+
+
+def test_wook_text_search_for_a_sold_out_book(wook, serve, fixture_html):
+    serve(wook, {"/pesquisa": fixture_html("wook", "results_unavailable")})
+
+    offers = wook.search_by_text("Belos Cavalos", "Cormac McCarthy")
+
+    assert [(o.status, o.price) for o in offers] == [(Status.UNAVAILABLE, 17.6), (Status.UNAVAILABLE, None)]
 
 
 def test_wook_search_without_results(wook, fixture_soup):
@@ -154,8 +235,8 @@ def test_wook_text_search_skips_ebooks(wook, serve, fixture_html):
 
     offers = wook.search_by_text("Alvorada Vermelha", "Pierce Brown")
 
-    # the paper book and the 45.70 EUR edition, but not the 10.39 EUR ebook
-    assert [o.price for o in offers] == [16.72, 45.7]
+    # the paper book and the other edition (which only marketplace sellers have), but not the 10.39 EUR ebook
+    assert [(o.price, o.status) for o in offers] == [(16.72, Status.AVAILABLE), (None, Status.UNAVAILABLE)]
     assert all("/ebook/" not in o.link for o in offers)
 
 
