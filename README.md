@@ -26,8 +26,8 @@ Scrapes book prices and availability from **Wook**, **Bertrand**, **Fnac** and *
 Requires **Python 3.10+**.
 
 ```bash
-git clone https://github.com/akaTatago/BPFetcher.git
-cd BPFetcher
+git clone https://github.com/akaTatago/bpfetcher.git
+cd bpfetcher
 
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
@@ -181,7 +181,7 @@ There is **one row per store per book**. In text mode a store can return several
 ## Architecture
 
 ```
-BPFetcher/
+bpfetcher/
 ├── pyproject.toml
 ├── input.csv                  # Example input
 ├── bpfetcher/

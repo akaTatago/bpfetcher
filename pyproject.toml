@@ -34,7 +34,7 @@ dev = ["pytest"]
 bpfetcher = "bpfetcher.main:main"
 
 [project.urls]
-Repository = "https://github.com/akaTatago/BPFetcher"
+Repository = "https://github.com/akaTatago/bpfetcher"
 
 [tool.setuptools.packages.find]
 include = ["bpfetcher*"]
