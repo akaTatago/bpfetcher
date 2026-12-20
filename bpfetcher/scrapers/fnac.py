@@ -41,14 +41,22 @@ class FnacScraper(BaseScraper):
         }
 
         try:
-            self.context = self.playwright.chromium.launch_persistent_context(
-                channel="chrome",
-                **launch_kwargs
-            )
+            try:
+                self.context = self.playwright.chromium.launch_persistent_context(
+                    channel="chrome",
+                    **launch_kwargs
+                )
+            except Exception:
+                self.context = self.playwright.chromium.launch_persistent_context(
+                    **launch_kwargs
+                )
         except Exception:
-            self.context = self.playwright.chromium.launch_persistent_context(
-                **launch_kwargs
-            )
+            try:
+                self.playwright.stop()
+            except Exception:
+                pass
+            self.playwright = None
+            raise
 
         self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
 

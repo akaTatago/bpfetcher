@@ -5,6 +5,7 @@ from rich.console import Console
 from rich.progress import Progress
 
 from bpfetcher.errors import BlockedError
+from bpfetcher.scrapers import fnac as fnac_module
 from bpfetcher.utils import ui
 
 
@@ -249,6 +250,34 @@ def test_fnac_visible_captcha_iframe_waits_for_the_user(fnac, monkeypatch):
     soup, _ = fnac._fetch("https://www.fnac.pt/x")
 
     assert waited and soup.find("p").get_text() == "ok"
+
+
+def test_fnac_browser_startup_failure_stops_playwright(fnac, monkeypatch):
+    class NoBrowser:
+        def launch_persistent_context(self, **kwargs):
+            raise RuntimeError("browser did not start")
+
+    class Playwright:
+        chromium = NoBrowser()
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    playwright = Playwright()
+
+    class SyncPlaywright:
+        def start(self):
+            return playwright
+
+    monkeypatch.setattr(fnac_module, "sync_playwright", lambda: SyncPlaywright())
+    monkeypatch.setattr(fnac_module.os, "makedirs", lambda *a, **k: None)
+
+    with pytest.raises(RuntimeError, match="browser did not start"):
+        fnac._init_browser()
+
+    assert playwright.stopped
+    assert fnac.playwright is None and fnac.context is None and fnac.page is None
 
 
 def test_fnac_close_survives_a_broken_driver_and_stops_playwright(fnac):

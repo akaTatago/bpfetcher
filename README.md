@@ -209,7 +209,7 @@ bpfetcher/
 ├── tools/
 │   ├── save_fixture.py        # Save a real store page as a test fixture
 │   └── inspect_fixtures.py    # Summarise what the parsers read from the fixtures
-└── .github/workflows/         # Tests (Python 3.10-3.13) and weekly live check
+└── .github/workflows/         # Tests (Python 3.10-3.14) and weekly live check
 ```
 
 To add a store, subclass `BaseScraper`, implement its hooks (URLs and HTML selectors) and register it in `bpfetcher/scrapers/__init__.py`.
@@ -231,7 +231,7 @@ To check the real stores (needs internet, skipped by default):
 pytest -m live
 ```
 
-GitHub Actions runs the tests on Python 3.10-3.13 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML; a store that blocks the runner's IP is skipped with a message saying so.
+GitHub Actions runs the tests on Python 3.10-3.14 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML; a store that blocks the runner's IP is skipped with a message saying so.
 
 <br />
 

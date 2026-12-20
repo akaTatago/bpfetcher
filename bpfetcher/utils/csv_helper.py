@@ -6,6 +6,8 @@ from decimal import Decimal, InvalidOperation
 import pandas as pd
 from unidecode import unidecode
 
+from bpfetcher.utils import ui
+
 # Input columns that can hold an ISBN, best first (an ISBN-13 is what the stores search by)
 _ISBN_COLUMNS = {'isbn13': 0, 'isbn': 1, 'isbn10': 2}
 
@@ -20,7 +22,7 @@ def load_books(file_path, mode='isbn'):
     valid value of each row. This way the output keeps exactly the columns of the input.
     """
     if not os.path.exists(file_path):
-        print(f"Error: {file_path} not found.")
+        ui.say(f"Error: {file_path} not found.", soft_wrap=True)
         return []
 
     try:
@@ -29,7 +31,7 @@ def load_books(file_path, mode='isbn'):
 
         if mode == 'isbn':
             if not any(_isbn_priority(col) is not None for col in df.columns):
-                print(f"Error: No column with 'ISBN' found in {file_path}")
+                ui.say(f"Error: No column with 'ISBN' found in {file_path}", soft_wrap=True)
                 return []
             return _keep_searchable(df.to_dict('records'))
 
@@ -38,7 +40,8 @@ def load_books(file_path, mode='isbn'):
             author_col = next((col for col in df.columns if _plain(col) in ('author', 'autor')), None)
 
             if not title_col or not author_col:
-                print(f"Error: Columns 'Title' and 'Author' required for text mode not found in {file_path}")
+                ui.say(f"Error: Columns 'Title' and 'Author' required for text mode not found in {file_path}",
+                       soft_wrap=True)
                 return []
 
             df = df.rename(columns={title_col: 'Title', author_col: 'Author'})
@@ -48,7 +51,7 @@ def load_books(file_path, mode='isbn'):
         return []
 
     except Exception as e:
-        print(f"Error: {e}")
+        ui.say(f"Error: {e}", soft_wrap=True)
         return []
 
 
@@ -71,10 +74,11 @@ def _keep_searchable(books):
 
     if invalid:
         examples = "; ".join(invalid[:5]) + ("..." if len(invalid) > 5 else "")
-        print(f"Warning: {len(invalid)} row(s) with an invalid ISBN (bad checksum, wrong length or Excel "
-              f"scientific notation, e.g. 9.78E+12): {examples}")
+        ui.say(f"Warning: {len(invalid)} row(s) with an invalid ISBN (bad checksum, wrong length or Excel "
+               f"scientific notation, e.g. 9.78E+12): {examples}", style="yellow", soft_wrap=True)
     if dropped:
-        print(f"Warning: {dropped} row(s) skipped: no valid ISBN and no Title + Author to search with.")
+        ui.say(f"Warning: {dropped} row(s) skipped: no valid ISBN and no Title + Author to search with.",
+               style="yellow", soft_wrap=True)
 
     return kept
 
@@ -115,7 +119,7 @@ def save_results(data, output_path):
         df.to_csv(output_path, index=False, encoding='utf-8-sig')
         return True
     except Exception as e:
-        print(f"Error: {e}")
+        ui.say(f"Error: {e}", style="red", soft_wrap=True)
         return False
 
 
@@ -150,8 +154,8 @@ class ResultsWriter:
                 df.to_csv(self.path, mode='w', index=False, encoding='utf-8-sig')
         except Exception as e:
             if not self._failing:    # once, not once per book
-                print(f"Warning: could not write {self.path} ({e}). The results are kept and "
-                      f"will be written when the file is free.")
+                ui.say(f"Warning: could not write {self.path} ({e}). The results are kept and "
+                       f"will be written when the file is free.", style="yellow", soft_wrap=True)
             self._failing = True
             return False
 

@@ -80,4 +80,5 @@ def fnac():
     """A FnacScraper without starting the browser (its __init__ would open Chrome)."""
     scraper = object.__new__(FnacScraper)
     BaseScraper.__init__(scraper, "Fnac", "https://www.fnac.pt")
+    scraper.playwright = scraper.context = scraper.page = None
     return scraper

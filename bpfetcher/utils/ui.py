@@ -31,9 +31,9 @@ def current_progress():
     return _progress
 
 
-def say(text, style=None):
+def say(text, style=None, soft_wrap=False):
     """Print a message above the progress bar. The text is shown as it is: [brackets] are not markup."""
-    console.print(escape(text), style=style)
+    console.print(escape(text), style=style, soft_wrap=soft_wrap)
 
 
 @contextmanager

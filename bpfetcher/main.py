@@ -66,7 +66,7 @@ def create_scrapers(store_names, interactive=True):
             scraper.interactive = interactive
             scrapers.append(scraper)
         except Exception as e:
-            console.print(f"[red]Failed to init {name}: {e}[/red]")
+            console.print(f"[red]Failed to init {name}: {escape(str(e))}[/red]")
     return scrapers
 
 
@@ -225,7 +225,7 @@ def finish_output(writer, completed):
         return False
 
     status = "[dodger_blue1]Done![/dodger_blue1]" if completed else "[yellow]Partial results saved.[/yellow]"
-    console.print(f"\n{status} Output saved in: [underline]{writer.path}[/underline]")
+    console.print(f"\n{status} Output saved in: [underline]{escape(writer.path)}[/underline]")
     return True
 
 

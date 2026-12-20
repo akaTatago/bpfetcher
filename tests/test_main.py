@@ -8,7 +8,7 @@ from bpfetcher import main as app
 from bpfetcher.errors import BlockedError, NetworkError
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils import ui
-from bpfetcher.utils.csv_helper import build_row
+from bpfetcher.utils.csv_helper import ResultsWriter, build_row
 
 from conftest import ISBN, OTHER_ISBN
 
@@ -373,6 +373,16 @@ def test_real_scraper_with_pages(almedina, serve, fixture_html):
                                  with_pages=True)
     assert [o.pages for o in with_pages] == [400]
     assert almedina.requested[-1] == "https://www.almedina.net/alvorada-vermelha-1766023266.html"
+
+
+def test_output_path_with_markup_characters_is_printed_literally(tmp_path, capsys):
+    path = str(tmp_path / "out[red].csv")
+    writer = ResultsWriter(path, ["Title"])
+    writer.write([{"Title": "A"}])
+
+    assert app.finish_output(writer, True)
+
+    assert path in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ report_problems
