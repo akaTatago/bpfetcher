@@ -229,3 +229,4 @@ class FnacScraper(BaseScraper):
             self.context.close()
         if self.playwright:
             self.playwright.stop()
+        super().close()

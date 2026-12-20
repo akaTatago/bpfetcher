@@ -161,7 +161,7 @@ There is **one row per store per book**. In text mode a store can return several
 | `Not found`   | The store was read correctly and does not list the book              |
 | `Blocked`     | The store refused the request (HTTP 403/429, CAPTCHA, anti-bot page) |
 | `Error`       | Network failure, timeout or unexpected error                         |
-| `Skipped`     | Store disabled after 3 failed books in a row                         |
+| `Skipped`     | Store disabled after 3 failed books in a row or a persistent HTTP 403 |
 
 `Blocked`, `Error` and `Skipped` mean the book could not be checked there, not that the store does not sell it. A summary of these is printed at the end of each run.
 
@@ -169,9 +169,9 @@ There is **one row per store per book**. In text mode a store can return several
 
 ## How it works
 
-- **Request-based stores** (Wook, Bertrand, Almedina) use `curl-cffi` with browser impersonation and run concurrently, with a randomized delay between requests to the same domain.
+- **Request-based stores** (Wook, Bertrand, Almedina) use `curl-cffi` with browser impersonation, each keeping its own HTTP session (cookies included), and run concurrently. Requests to the same domain are spaced by a randomized delay: 2–4 seconds by default and 6–12 seconds for Bertrand, which refuses requests faster than that.
 - **Fnac** has anti-bot protection (DataDome), so it is driven with a real browser through `patchright`. The browser window opens visibly; if a CAPTCHA or IP block appears you are asked to solve it, unless you pass `--no-interactive`. While it waits for you, the progress bar is paused so it does not redraw over the message or over what you type, and it comes back afterwards. Its session is stored in `.fnac_browser_profile/`.
-- **Retries**: network errors, HTTP 5xx and 429 are retried up to 2 times with exponential backoff (and `Retry-After` is respected). 403 is not retried.
+- **Retries**: network errors, HTTP 5xx and 429 are retried up to 2 times with exponential backoff (and `Retry-After` is respected). An HTTP 403 pauses once for 60 seconds and retries the request; if the store still answers 403, it is disabled for the rest of the run and its remaining books are marked `Skipped` (use `--resume` later to retry them).
 - **Block detection**: an anti-bot challenge page (Cloudflare, DataDome, Imperva...) returned with HTTP 200 is reported as `Blocked`, not as a book that does not exist.
 - **Smart matching**: results are validated with normalized titles and authors. Subtitles count, so a different book of the same series, sequels and box sets are discarded, while edition notes ("Edição Especial") and a missing subtitle are accepted. If a text search query finds only different books, the next query is tried.
 - **ISBN check**: in ISBN mode, if the store page declares an ISBN that is not the one you asked for, the result is discarded.

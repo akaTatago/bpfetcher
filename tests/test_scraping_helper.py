@@ -2,6 +2,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from bpfetcher.errors import BlockedError, NetworkError
+from bpfetcher.scrapers import base_scraper
 from bpfetcher.utils import scraping_helper as sh
 from bpfetcher.utils.scraping_helper import (
     clean_price, is_block_page, normalize, parse_authors, parse_jsonld_isbns, parse_jsonld_product,
@@ -88,7 +89,7 @@ class FakeResponse:
 @pytest.fixture
 def http(monkeypatch):
     """Replace the network. http(response, response, ...) -> list of the calls made."""
-    monkeypatch.setattr(sh, "_throttle", lambda url: None)
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: None)
     monkeypatch.setattr(sh, "_backoff", lambda *args, **kwargs: None)
 
     def install(*responses):
@@ -126,9 +127,10 @@ def test_get_soup_not_found(http, status):
 def test_get_soup_forbidden_is_blocked_and_not_retried(http, status):
     calls = http(FakeResponse(status=status))
 
-    with pytest.raises(BlockedError):
+    with pytest.raises(BlockedError) as error:
         sh.get_soup("https://store.test/x")
     assert len(calls) == 1
+    assert error.value.status == status and not error.value.disable_store
 
 
 def test_get_soup_429_is_retried_then_blocked(http):
@@ -161,6 +163,110 @@ def test_get_soup_challenge_page_with_http_200_is_blocked(http):
     with pytest.raises(BlockedError):
         sh.get_soup("https://store.test/x")
     assert len(calls) == 1
+
+
+class FakeSession:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.closed = False
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        item = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def close(self):
+        self.closed = True
+
+
+def test_get_soup_uses_the_given_session_and_delay(monkeypatch):
+    seen_delays = []
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: seen_delays.append(delay))
+    session = FakeSession(FakeResponse())
+
+    soup, _ = sh.get_soup("https://store.test/x", session=session, delay=(6, 12))
+
+    assert soup is not None
+    assert seen_delays == [(6, 12)]
+    assert [(url, kwargs["timeout"]) for url, kwargs in session.calls] == [("https://store.test/x", 15)]
+    assert "impersonate" not in session.calls[0][1]
+
+
+def test_a_store_keeps_one_http_session_between_requests(wook, monkeypatch):
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: None)
+    session = FakeSession(FakeResponse(), FakeResponse())
+    created = []
+
+    def new_session():
+        created.append(session)
+        return session
+
+    monkeypatch.setattr(base_scraper, "new_session", new_session)
+
+    wook._fetch("https://www.wook.pt/a")
+    wook._fetch("https://www.wook.pt/b")
+
+    assert created == [session] and len(session.calls) == 2
+    wook.close()
+    assert session.closed
+
+
+def test_bertrand_uses_its_longer_request_delay(bertrand, monkeypatch):
+    seen_delays = []
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: seen_delays.append(delay))
+    monkeypatch.setattr(base_scraper, "new_session", lambda: FakeSession(FakeResponse()))
+
+    bertrand._fetch("https://www.bertrand.pt/a")
+
+    assert seen_delays == [(6, 12)]
+
+
+def test_a_403_waits_once_and_is_retried(wook, monkeypatch):
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: None)
+    sleeps = []
+    monkeypatch.setattr(base_scraper.time, "sleep", lambda seconds: sleeps.append(seconds))
+    session = FakeSession(FakeResponse(status=403), FakeResponse())
+    monkeypatch.setattr(base_scraper, "new_session", lambda: session)
+
+    soup, _ = wook._fetch("https://www.wook.pt/a")
+
+    assert soup is not None and len(session.calls) == 2
+    assert sleeps == [wook.FORBIDDEN_COOLDOWN]
+    assert not wook.disabled
+
+
+def test_a_persistent_403_disables_the_store_after_one_retry(wook, monkeypatch):
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: None)
+    sleeps = []
+    monkeypatch.setattr(base_scraper.time, "sleep", lambda seconds: sleeps.append(seconds))
+    session = FakeSession(FakeResponse(status=403))
+    monkeypatch.setattr(base_scraper, "new_session", lambda: session)
+
+    with pytest.raises(BlockedError) as error:
+        wook._fetch("https://www.wook.pt/a")
+
+    assert len(session.calls) == 2
+    assert sleeps == [wook.FORBIDDEN_COOLDOWN]
+    assert error.value.disable_store
+
+
+def test_a_later_403_does_not_wait_again_in_the_same_run(wook, monkeypatch):
+    monkeypatch.setattr(sh, "_throttle", lambda url, delay=None: None)
+    sleeps = []
+    monkeypatch.setattr(base_scraper.time, "sleep", lambda seconds: sleeps.append(seconds))
+    session = FakeSession(FakeResponse(status=403), FakeResponse(), FakeResponse(status=403))
+    monkeypatch.setattr(base_scraper, "new_session", lambda: session)
+
+    wook._fetch("https://www.wook.pt/a")
+    with pytest.raises(BlockedError) as error:
+        wook._fetch("https://www.wook.pt/b")
+
+    assert len(session.calls) == 3
+    assert sleeps == [wook.FORBIDDEN_COOLDOWN]
+    assert error.value.disable_store
 
 
 # ------------------------------------------------------------------ JSON-LD

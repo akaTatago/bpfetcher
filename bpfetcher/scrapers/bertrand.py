@@ -8,6 +8,8 @@ from bpfetcher.utils.scraping_helper import (
 
 
 class BertrandScraper(BaseScraper):
+    REQUEST_DELAY = (6, 12)     # Bertrand starts refusing requests (HTTP 403) at the default pace
+
     def __init__(self):
         super().__init__("Bertrand", "https://www.bertrand.pt")
 

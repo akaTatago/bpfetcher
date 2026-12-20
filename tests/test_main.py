@@ -37,6 +37,9 @@ class StubScraper:
     def record_success(self):
         self.failures_in_a_row = 0
 
+    def disable(self):
+        self.failures_in_a_row = self.MAX_FAILURES_IN_A_ROW
+
     def close(self):
         pass
 
@@ -152,6 +155,15 @@ def test_run_store_blocked_is_reported_and_counted():
     rows = app.run_store(scraper, BOOK, "isbn")
 
     assert rows[0].status is Status.BLOCKED and scraper.failures_in_a_row == 1
+
+
+def test_a_store_that_keeps_refusing_requests_is_disabled_for_the_rest_of_the_run():
+    scraper = StubScraper(error=BlockedError("HTTP 403", status=403, disable_store=True))
+
+    assert app.run_store(scraper, BOOK, "isbn")[0].status is Status.BLOCKED
+    assert scraper.disabled
+    assert app.run_store(scraper, BOOK, "isbn")[0].status is Status.SKIPPED
+    assert len(scraper.calls) == 1
 
 
 def test_run_store_network_error():

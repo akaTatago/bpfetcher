@@ -13,6 +13,7 @@ from unidecode import unidecode
 
 AUTHOR_SEPARATOR = " e "
 MIN_DELAY, MAX_DELAY = 2, 4
+DEFAULT_DELAY = (MIN_DELAY, MAX_DELAY)
 MAX_RETRIES = 2               # extra attempts after the first one
 BACKOFF_SECONDS = 2           # base of the exponential wait between retries
 
@@ -20,9 +21,15 @@ _last_request = {}
 _throttle_lock = threading.Lock()
 
 
-def _throttle(url):
+def new_session():
+    """One persistent curl_cffi session per store, so cookies are kept between requests."""
+    return requests.Session(impersonate="chrome")
+
+
+def _throttle(url, delay=DEFAULT_DELAY):
     domain = urlparse(url).netloc
-    delay = random.uniform(MIN_DELAY, MAX_DELAY)
+    low, high = delay
+    delay = random.uniform(low, high)
     with _throttle_lock:
         now = time.monotonic()
         start = max(now, _last_request.get(domain, 0) + delay)
@@ -53,47 +60,52 @@ def is_block_page(html, soup):
     return title.startswith(BLOCK_PAGE_TITLES) or any(marker in html for marker in BLOCK_PAGE_MARKERS)
 
 
-def get_soup(url, cookies=None, headers=None):
+def get_soup(url, cookies=None, headers=None, session=None, delay=DEFAULT_DELAY):
     error = None
     retry_after = None
+    attempt = 0
 
-    for attempt in range(MAX_RETRIES + 1):
+    while True:
         if attempt:
             _backoff(attempt, retry_after)
             retry_after = None
 
         try:
-            _throttle(url)
-            response = requests.get(
-                url,
-                impersonate="chrome",
-                cookies=cookies,
-                headers=headers,
-                timeout=15
-            )
+            _throttle(url, delay)
+            if session is not None:
+                response = session.get(url, cookies=cookies, headers=headers, timeout=15)
+            else:
+                response = requests.get(
+                    url,
+                    impersonate="chrome",
+                    cookies=cookies,
+                    headers=headers,
+                    timeout=15
+                )
         except Exception as e:
             error = NetworkError(f"{type(e).__name__} on {url}")
-            continue
-
-        status = response.status_code
-        if status < 400:
-            soup = BeautifulSoup(response.text, "lxml")
-            if is_block_page(response.text, soup):
-                raise BlockedError(f"Anti-bot challenge page on {url}")
-            return soup, response.url
-        if status in (404, 410):
-            return None, None
-        if status in (401, 403):
-            raise BlockedError(f"HTTP {status} on {url}")
-        if status == 429:
-            error = BlockedError(f"HTTP 429 (too many requests) on {url}")
-            retry_after = response.headers.get("Retry-After")
-        elif status >= 500:
-            error = NetworkError(f"HTTP {status} on {url}")
         else:
-            raise NetworkError(f"HTTP {status} on {url}")
+            status = response.status_code
+            if status < 400:
+                soup = BeautifulSoup(response.text, "lxml")
+                if is_block_page(response.text, soup):
+                    raise BlockedError(f"Anti-bot challenge page on {url}")
+                return soup, response.url
+            if status in (404, 410):
+                return None, None
+            if status in (401, 403):
+                raise BlockedError(f"HTTP {status} on {url}", status=status)
+            if status == 429:
+                error = BlockedError(f"HTTP 429 (too many requests) on {url}", status=429)
+                retry_after = response.headers.get("Retry-After")
+            elif status >= 500:
+                error = NetworkError(f"HTTP {status} on {url}")
+            else:
+                raise NetworkError(f"HTTP {status} on {url}")
 
-    raise error
+        if attempt >= MAX_RETRIES:
+            raise error
+        attempt += 1
 
 def clean_text(element):
     if element:

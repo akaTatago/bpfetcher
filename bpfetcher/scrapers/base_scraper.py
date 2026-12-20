@@ -1,8 +1,11 @@
 import re
+import time
 from abc import ABC, abstractmethod
 from urllib.parse import urljoin
 from unidecode import unidecode
-from bpfetcher.utils.scraping_helper import get_soup, normalize
+from bpfetcher.errors import BlockedError
+from bpfetcher.utils import ui
+from bpfetcher.utils.scraping_helper import DEFAULT_DELAY, get_soup, new_session, normalize
 
 
 class BaseScraper(ABC):
@@ -11,6 +14,8 @@ class BaseScraper(ABC):
     MAX_UNMATCHES = 10         # stop reading a results page after this many non-matching cards
 
     MAX_FAILURES_IN_A_ROW = 3      # blocked/unreachable this many books in a row -> store is disabled
+    REQUEST_DELAY = DEFAULT_DELAY  # (min, max) seconds between requests to the same domain
+    FORBIDDEN_COOLDOWN = 60        # wait once after an HTTP 403 before retrying it
 
     # Words that, added to a title, only say which edition it is ("Dom Casmurro - Edição Especial")
     EDITION_MARKERS = {
@@ -27,6 +32,8 @@ class BaseScraper(ABC):
         self.base_url = base_url
         self.interactive = True    # may ask the user for help (CAPTCHA, network change)
         self.failures_in_a_row = 0
+        self.session = None
+        self._forbidden_retry_used = False
 
 
     @abstractmethod
@@ -57,7 +64,32 @@ class BaseScraper(ABC):
         return False
 
     def _fetch(self, url):
-        return get_soup(url)
+        try:
+            return get_soup(url, session=self._http_session(), delay=self.REQUEST_DELAY)
+        except BlockedError as error:
+            if error.status != 403:
+                raise
+            if self._forbidden_retry_used:
+                error.disable_store = True
+                raise
+
+            # One store-level cooldown per run: a transient rate limit gets a second chance;
+            # a persistent block disables the store instead of retrying every remaining book.
+            self._forbidden_retry_used = True
+            ui.say(f"{self.store_name}: HTTP 403 on {url}. Waiting {self.FORBIDDEN_COOLDOWN}s before retrying...",
+                   style="yellow")
+            time.sleep(self.FORBIDDEN_COOLDOWN)
+            try:
+                return get_soup(url, session=self.session, delay=self.REQUEST_DELAY)
+            except BlockedError as retry_error:
+                if retry_error.status == 403:
+                    retry_error.disable_store = True
+                raise
+
+    def _http_session(self):
+        if self.session is None:
+            self.session = new_session()
+        return self.session
 
 
     def scrape_product_page(self, url):
@@ -111,7 +143,9 @@ class BaseScraper(ABC):
         return [f"{safe_title} {safe_author}".lower(), safe_title.lower()]
 
     def close(self):
-        pass
+        if self.session is not None:
+            self.session.close()
+            self.session = None
 
     def _validate_match(self, search_title, search_author, found_title, found_author):
         n_author, f_author = normalize(search_author), normalize(found_author)
@@ -192,3 +226,6 @@ class BaseScraper(ABC):
 
     def record_success(self):
         self.failures_in_a_row = 0
+
+    def disable(self):
+        self.failures_in_a_row = self.MAX_FAILURES_IN_A_ROW

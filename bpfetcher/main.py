@@ -99,6 +99,8 @@ def fill_pages(scraper, offers):
 
         except ScraperError as e:
             # Blocked or unreachable: asking again for the next edition would only get the same answer
+            if getattr(e, "disable_store", False):
+                scraper.disable()
             console.print(f"[yellow]{scraper.store_name}: could not get the page count ({escape(str(e))})[/yellow]")
             break
 
@@ -145,10 +147,16 @@ def run_store(scraper, book, mode, fallback=True, with_pages=False):
 
     except ScraperError as e:
         scraper.record_failure()
+        if getattr(e, "disable_store", False):
+            scraper.disable()
         console.print(f"[yellow]{name}: {escape(str(e))}[/yellow]")
         if scraper.disabled:
-            console.print(f"[bold red]{name} disabled after {scraper.failures_in_a_row} failures in a row. "
-                          f"Its remaining books will be marked as skipped.[/bold red]")
+            if getattr(e, "disable_store", False):
+                console.print(f"[bold red]{name} kept refusing requests and was disabled for the rest of this run. "
+                              f"Its remaining books will be marked as skipped.[/bold red]")
+            else:
+                console.print(f"[bold red]{name} disabled after {scraper.failures_in_a_row} failures in a row. "
+                              f"Its remaining books will be marked as skipped.[/bold red]")
         return [BookOffer.missing(name, Status.BLOCKED if isinstance(e, BlockedError) else Status.ERROR)]
 
     except Exception as e:
