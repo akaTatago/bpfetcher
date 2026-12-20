@@ -3,7 +3,7 @@
     python tools/save_fixture.py wook product "https://www.wook.pt/pesquisa?keyword=9789896411886"
 
 store: wook, bertrand or almedina (Fnac is saved by hand, see the guide)
-name:  product, results or no_results
+name:  product, product_unavailable, results or no_results
 """
 import sys
 from pathlib import Path
@@ -13,7 +13,7 @@ from bpfetcher.utils.scraping_helper import get_soup
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 STORES = ("wook", "bertrand", "almedina")
-NAMES = ("product", "results", "no_results")
+NAMES = ("product", "product_unavailable", "results", "no_results")
 
 
 def main():

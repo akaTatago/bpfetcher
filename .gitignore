@@ -7,7 +7,7 @@ __pycache__/
 build/
 dist/
 .env
-data/*.csv
+data/
 *.log
 .fnac_browser_profile/
 .pytest_cache/

@@ -408,6 +408,17 @@ def test_almedina_product_page(almedina, fixture_soup):
     assert offer.isbns_found == (ALMEDINA_ISBN,)
 
 
+def test_almedina_unavailable_product_page(almedina, fixture_soup):
+    url = "https://www.almedina.net/junior-plus-3-livro-do-aluno-1625131043.html"
+    offer = almedina._parse_product_page(fixture_soup("almedina", "product_unavailable"), url)
+
+    assert offer.title_found == "Junior Plus 3 Livro Do Aluno"
+    assert offer.price == 14.35 and offer.discount == 0
+    assert offer.status is Status.UNAVAILABLE
+    assert offer.isbns_found == ("9782090354089",)
+    assert offer.link == url
+
+
 def test_almedina_product_page_out_of_stock(almedina, fixture_soup):
     soup = fixture_soup("almedina", "product")
     main = soup.find("div", class_="product-info-main")

@@ -3,6 +3,7 @@
 # BPFetcher
 
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+[![Tests](https://github.com/akaTatago/bpfetcher/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/akaTatago/bpfetcher/actions/workflows/tests.yml)
 ![curl-cffi](https://img.shields.io/badge/curl--cffi-HTTP-informational)
 ![patchright](https://img.shields.io/badge/patchright-browser-informational)
 ![pandas](https://img.shields.io/badge/pandas-CSV-informational)
@@ -17,7 +18,8 @@ Scrapes book prices and availability from **Wook**, **Bertrand**, **Fnac** and *
 [Output](#output) •
 [How it works](#how-it-works) •
 [Architecture](#architecture) •
-[Development](#development)
+[Development](#development) •
+[Limitations](#limitations-and-legal-notice)
 
 </div>
 
@@ -230,6 +232,18 @@ pytest -m live
 ```
 
 GitHub Actions runs the tests on Python 3.10-3.13 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML or blocked the runner's IP.
+
+<br />
+
+## Limitations and legal notice
+
+BPFetcher is a personal, educational project. It is not affiliated with, endorsed by or supported by Wook, Bertrand, Fnac or Almedina.
+
+- **Stores can change or block**: each store can change its HTML, add anti-bot protection or block requests at any time. A scraper may stop working without warning; the saved test pages and CI help detect this, but they cannot prevent it.
+- **Your responsibility**: you are responsible for using BPFetcher in accordance with each store's terms of service, `robots.txt` and applicable laws. Only scrape the sites you are allowed to scrape, and keep request rates reasonable.
+- **Prices are informational**: prices, discounts and availability are collected automatically and may be outdated or wrong. Always confirm on the store's own page before relying on them.
+- **Wook marketplace excluded**: offers from third-party sellers on Wook's marketplace are not included; only Wook's own listings are reported.
+- **Fnac needs a visible browser**: Fnac is protected by DataDome and is scraped with a real browser window through `patchright`, so it cannot run headless and requires Chrome or the bundled Chromium. CAPTCHAs and IP blocks may require you to intervene unless you run with `--no-interactive`.
 
 <br />
 
