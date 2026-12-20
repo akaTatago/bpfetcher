@@ -199,3 +199,75 @@ def test_fnac_captcha_not_solved_in_time_is_a_block(fnac):
 
     with pytest.raises(BlockedError, match="not solved"):
         fnac._wait_for_captcha()
+
+
+def test_fnac_captcha_still_visible_after_waiting_is_a_block(fnac):
+    fnac.page = FakePage(html_after_reload='<iframe src="https://geo.captcha-delivery.com/captcha/"></iframe>')
+
+    with pytest.raises(BlockedError, match="not solved"):
+        fnac._wait_for_captcha()
+
+
+class FakeFetchPage:
+    url = "https://www.fnac.pt/x"
+
+    def __init__(self, html):
+        self.html = html
+
+    def goto(self, *args, **kwargs):
+        pass
+
+    def content(self):
+        return self.html
+
+
+def test_fnac_captcha_in_a_script_is_not_a_captcha(fnac, monkeypatch):
+    html = ('<html><head><script src="https://captcha-delivery.com/js/"></script></head>'
+            '<body><iframe style="display: none;"></iframe><article class="Article-itemGroup"></article></body></html>')
+    monkeypatch.setattr(fnac, "_wait_for_captcha", lambda: pytest.fail("must not wait for a CAPTCHA"))
+    fnac.page = FakeFetchPage(html)
+
+    soup, _ = fnac._fetch("https://www.fnac.pt/x")
+
+    assert soup.find("article", class_="Article-itemGroup")
+
+
+def test_fnac_hidden_captcha_iframe_is_not_a_captcha(fnac, monkeypatch):
+    html = '<iframe src="https://geo.captcha-delivery.com/captcha/" style="display: none;"></iframe>'
+    monkeypatch.setattr(fnac, "_wait_for_captcha", lambda: pytest.fail("must not wait for a CAPTCHA"))
+    fnac.page = FakeFetchPage(html)
+
+    fnac._fetch("https://www.fnac.pt/x")
+
+
+def test_fnac_visible_captcha_iframe_waits_for_the_user(fnac, monkeypatch):
+    html = '<iframe src="https://geo.captcha-delivery.com/captcha/"></iframe>'
+    waited = []
+    monkeypatch.setattr(fnac, "_wait_for_captcha", lambda: waited.append(True) or "<p>ok</p>")
+    fnac.page = FakeFetchPage(html)
+
+    soup, _ = fnac._fetch("https://www.fnac.pt/x")
+
+    assert waited and soup.find("p").get_text() == "ok"
+
+
+def test_fnac_close_survives_a_broken_driver_and_stops_playwright(fnac):
+    class BrokenContext:
+        def close(self):
+            raise RuntimeError("Connection closed while reading from the driver")
+
+    class Playwright:
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    playwright = Playwright()
+    fnac.context = BrokenContext()
+    fnac.playwright = playwright
+
+    fnac.close()
+
+    assert playwright.stopped
+    assert fnac.context is None and fnac.playwright is None
+    fnac.close()      # safe to call twice

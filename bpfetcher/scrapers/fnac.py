@@ -14,6 +14,7 @@ from bpfetcher.errors import BlockedError, NetworkError, ScraperError
 from bpfetcher.utils import ui
 
 RESTRICTED_TEXTS = ("O acesso está temporariamente restrito", "Access is temporarily restricted")
+CAPTCHA_HOST = "captcha-delivery.com"
 
 class FnacScraper(BaseScraper):
     requires_browser = True
@@ -70,7 +71,7 @@ class FnacScraper(BaseScraper):
             if self._is_restricted(html):
                 html = self._wait_for_unblock()
 
-            if "captcha-delivery.com" in html:
+            if self._has_visible_captcha(html):
                 html = self._wait_for_captcha()
 
             return BeautifulSoup(html, "lxml"), self.page.url
@@ -83,6 +84,21 @@ class FnacScraper(BaseScraper):
     @staticmethod
     def _is_restricted(html):
         return any(text in html for text in RESTRICTED_TEXTS)
+
+    @staticmethod
+    def _has_visible_captcha(html):
+        # Normal Fnac pages reference captcha-delivery.com in scripts and keep a hidden placeholder
+        # iframe. Only a visible captcha-delivery iframe means the CAPTCHA is actually on screen.
+        soup = BeautifulSoup(html, "lxml")
+        for iframe in soup.find_all("iframe"):
+            src = iframe.get("src", "")
+            if CAPTCHA_HOST not in src or iframe.has_attr("hidden"):
+                continue
+            style = (iframe.get("style") or "").replace(" ", "").lower()
+            if "display:none" in style or "visibility:hidden" in style:
+                continue
+            return True
+        return False
 
     def _wait_for_unblock(self):
         if not self.interactive:
@@ -107,11 +123,14 @@ class FnacScraper(BaseScraper):
 
         ui.say("\n[Fnac] CAPTCHA detected! Please solve it in the browser window...", style="yellow")
         try:
-            self.page.wait_for_selector("article.Article-itemGroup, .f-productHeader, header", timeout=120000)
+            self.page.wait_for_selector("article.Article-itemGroup, .f-productHeader, body.search", timeout=120000)
         except Exception:
             raise BlockedError("Fnac: CAPTCHA not solved in time")
         time.sleep(2)
-        return self.page.content()
+        html = self.page.content()
+        if self._has_visible_captcha(html):
+            raise BlockedError("Fnac: CAPTCHA not solved in time")
+        return html
 
     def _is_marketplace(self, url):
         return bool(url and re.search(r"/mp\d+", url))
@@ -225,8 +244,16 @@ class FnacScraper(BaseScraper):
         )
 
     def close(self):
-        if self.context:
-            self.context.close()
-        if self.playwright:
-            self.playwright.stop()
+        context, playwright = self.context, self.playwright
+        self.page = self.context = self.playwright = None
+        if context:
+            try:
+                context.close()
+            except Exception:
+                pass    # the driver may already be gone after Ctrl+C; the window is usually closed anyway
+        if playwright:
+            try:
+                playwright.stop()
+            except Exception:
+                pass
         super().close()
