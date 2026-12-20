@@ -231,7 +231,7 @@ To check the real stores (needs internet, skipped by default):
 pytest -m live
 ```
 
-GitHub Actions runs the tests on Python 3.10-3.13 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML or blocked the runner's IP.
+GitHub Actions runs the tests on Python 3.10-3.13 for every push and pull request, and runs the live check every Monday. A failing live check means a store changed its HTML; a store that blocks the runner's IP is skipped with a message saying so.
 
 <br />
 

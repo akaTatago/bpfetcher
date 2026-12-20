@@ -1,7 +1,7 @@
 name: Live smoke test
 
-# Weekly check against the real stores: a failure means a store changed its HTML
-# (or blocked the GitHub runner's IP, which the error message will say).
+# Weekly check against the real stores: a failure means a store changed its HTML.
+# A store that blocks the runner's IP is reported as skipped.
 on:
   schedule:
     - cron: "0 7 * * 1"      # Mondays, 07:00 UTC
