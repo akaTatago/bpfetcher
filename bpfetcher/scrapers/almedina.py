@@ -2,7 +2,7 @@ import urllib.parse
 from .base_scraper import BaseScraper
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils.scraping_helper import (
-    clean_text, clean_price, normalize_isbn, has_text,
+    clean_text, clean_price, discount_percent, normalize_isbn, has_text,
     parse_jsonld_product, parse_int
 )
 
@@ -25,7 +25,7 @@ class AlmedinaScraper(BaseScraper):
         availability_tag = prod.find("div", class_="availability") if prod else None
 
         offer = BookOffer.from_jsonld(self.store_name, data, url)
-        offer.on_sale = bool(price_area and price_area.find("span", class_="special-price"))
+        offer.discount = discount_percent(offer.price, self._old_price_tag(price_area))
         offer.status = Status.from_bool(not has_text(availability_tag, "Indisponível"))
 
         if prod:
@@ -36,6 +36,13 @@ class AlmedinaScraper(BaseScraper):
                     break
 
         return offer
+
+    @staticmethod
+    def _old_price_tag(price_area):
+        """The old ("Preço Normal") price of a price box, or None if the box has none. If the box is there but
+        its price is not, the box itself is returned: its text is not a price, so the discount is unknown."""
+        old_box = price_area.find("span", class_="old-price") if price_area else None
+        return (old_box.find("span", class_="price") or old_box) if old_box else None
 
     def _search_url(self, query):
         return f"{self.base_url}/catalogsearch/result/?q={urllib.parse.quote(query)}"
@@ -68,12 +75,14 @@ class AlmedinaScraper(BaseScraper):
         inner = card.find("div", class_="product-item-inner")
         buy_button = inner.find("button", class_="tocart") if inner else None
 
+        price = clean_price(price_area.find("span", class_="price")) if price_area else None
+
         return BookOffer(
             store=self.store_name,
             title_found=clean_text(title_tag),
             author_found=clean_text(author_tag),
-            price=clean_price(price_area.find("span", class_="price")) if price_area else None,
-            on_sale=bool(price_area and price_area.find("span", class_="old-price")),
+            price=price,
+            discount=discount_percent(price, self._old_price_tag(price_area)),
             status=Status.from_bool(bool(buy_button) and not has_text(buy_button, "Indisponível")),
             link=self.absolute_url(link_tag["href"])
         )

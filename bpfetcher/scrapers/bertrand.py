@@ -2,7 +2,7 @@ import urllib.parse
 from .base_scraper import BaseScraper
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils.scraping_helper import (
-    clean_text, clean_price, normalize_isbn,
+    clean_text, clean_price, discount_percent, normalize_isbn,
     has_text, join_authors, parse_jsonld_product
 )
 
@@ -27,7 +27,7 @@ class BertrandScraper(BaseScraper):
             return None
 
         offer = BookOffer.from_jsonld(self.store_name, data, url)
-        offer.on_sale = bool(soup.find("span", class_="old"))
+        offer.discount = discount_percent(offer.price, soup.find("span", class_="old"))
         offer.status = Status.from_bool(
             not has_text(soup.find("span", class_="availability"), "Esgotado")
         )
@@ -51,12 +51,14 @@ class BertrandScraper(BaseScraper):
         if not title_tag or not author_tag or not link_tag:
             return None
 
+        price = clean_price(card.find("span", class_="pch__price-current"))
+
         return BookOffer(
             store=self.store_name,
             title_found=clean_text(title_tag),
             author_found=join_authors(a.get_text(strip=True) for a in author_tag.find_all("a")),
-            price=clean_price(card.find("span", class_="pch__price-current")),
-            on_sale=bool(card.find("span", class_="pch__price-old")),
+            price=price,
+            discount=discount_percent(price, card.find("span", class_="pch__price-old")),
             status=Status.from_bool(not card.find("p", class_="pch__unavailable")),
             link=self.absolute_url(link_tag["href"])
         )

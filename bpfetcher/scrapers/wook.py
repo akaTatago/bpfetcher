@@ -1,7 +1,9 @@
 import urllib.parse
 from .base_scraper import BaseScraper
 from bpfetcher.models import BookOffer, Status
-from bpfetcher.utils.scraping_helper import clean_text, clean_price, normalize_isbn, parse_jsonld_product
+from bpfetcher.utils.scraping_helper import (
+    clean_text, clean_price, discount_percent, normalize_isbn, parse_jsonld_product
+)
 
 
 # Wook sells other things besides the paper book, with other prices: they are not what we are looking for
@@ -28,7 +30,7 @@ class WookScraper(BaseScraper):
         wook_sale = soup.find("div", class_="wook-container") or right_flex     # what Wook itself sells
 
         offer = BookOffer.from_jsonld(self.store_name, data, url)
-        offer.on_sale = bool(soup.find("s", class_="text-red text-align-right"))
+        offer.discount = discount_percent(offer.price, soup.find("s", class_="text-red text-align-right"))
         offer.status = Status.from_bool(
             right_flex and right_flex.find("span", class_="price text-black text-align-right")
             and not self._is_sold_out(wook_sale)
@@ -85,12 +87,16 @@ class WookScraper(BaseScraper):
         if availability == MARKETPLACE_ONLY:
             price = None            # Wook has none: the price on the card is a seller's, not Wook's
 
+        # A sold-out card does not show the crossed out price: its discount is unknown, not 0%
+        old_price_tag = price_tag.find("s", class_="text-red") if price_tag else None
+        discount = None if "esgotado" in availability else discount_percent(price, old_price_tag)
+
         return BookOffer(
             store=self.store_name,
             title_found=clean_text(title_tag),
             author_found=clean_text(author_tag),
             price=price,
-            on_sale=bool(price_tag and price_tag.find("s", class_="text-red")),
+            discount=discount,
             status=Status.from_bool(price and "esgotado" not in availability),
             link=self.absolute_url(link_tag["href"])
         )

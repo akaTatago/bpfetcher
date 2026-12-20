@@ -37,7 +37,7 @@ def show(offer):
     if offer is None:
         return "None"
     return (f"title={offer.title_found!r} author={offer.author_found!r} price={offer.price} "
-            f"pages={offer.pages} on_sale={offer.on_sale} status={offer.status.name} "
+            f"pages={offer.pages} discount={offer.discount} status={offer.status.name} "
             f"isbns={offer.isbns_found} link={offer.link!r}")
 
 

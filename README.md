@@ -135,18 +135,20 @@ bpfetcher books.csv --no-interactive || echo "exit code $? (3 = saved, but some 
 
 A CSV with your input columns followed by:
 
-| Column         | Meaning                                                  |
-|----------------|----------------------------------------------------------|
-| `Store`        | Bookstore name                                           |
-| `Title Found`  | Title as shown by the store                              |
-| `Author Found` | Author(s) as shown by the store                          |
-| `Status`       | See below                                                |
-| `Price`        | Current price in €                                       |
-| `Pages`        | Number of pages, when the store provides it (see below)  |
-| `On Sale`      | `Yes` if the price is discounted                         |
-| `Link`         | Link to the book on the store                            |
+| Column         | Meaning                                                                               |
+|----------------|---------------------------------------------------------------------------------------|
+| `Store`        | Bookstore name                                                                        |
+| `Title Found`  | Title as shown by the store                                                           |
+| `Author Found` | Author(s) as shown by the store                                                       |
+| `Status`       | See below                                                                             |
+| `Price`        | Current price in €                                                                    |
+| `Pages`        | Number of pages, when the store provides it (see below)                               |
+| `Discount`     | % off the price the store crosses out (see below), e.g. `20%`                         |
+| `Link`         | Link to the book on the store                                                         |
 
 If your input already has a column with one of these names (for example `Status` or `Price`), it is kept as `Input Status`, `Input Price`, etc., so your data is never overwritten.
+
+**About `Discount`:** the discount is in whole percent, against the price the store crosses out (the publisher's price, or what the store calls the normal price). It is `0%` for a book at its normal price, and empty when it cannot be told: the book has no price (`Not found`, `Blocked`, `Error` and `Skipped` rows) or the store shows an old price that could not be read. It is not a comparison between stores, so on Wook, which crosses out the cover price, nearly every book in stock shows `20%`. On Fnac the price is the standard one, so the member price (*Preço Aderente*) is not counted. On Wook, extra discounts that require the Wook card (e.g. *desconto com Cartão Wookmais*) are not counted either. A sold-out book in Wook's text search results does not show its crossed-out price, so its `Discount` is empty there (an ISBN search reads it from the product page).
 
 **About `Pages`:** a store's results list never shows the number of pages, only the page of each book does. An ISBN search ends on that page, so it fills `Pages` for free. A text search only sees the results list, so `Pages` is empty unless you pass `--with-pages`, which opens the page of each book found (one extra request per result). It is off by default because it makes the run slower, and on Fnac, which is driven by a real browser, it also makes a CAPTCHA more likely. If one of those pages cannot be opened the book is kept, only without `Pages`, and a warning is printed.
 

@@ -29,7 +29,7 @@ def test_wook_product_page(wook, fixture_soup):
 
     assert (offer.title_found, offer.author_found) == ("Alvorada Vermelha", "Pierce Brown")
     assert offer.price == 16.72 and offer.pages == 400
-    assert offer.on_sale is True
+    assert offer.discount == 20                  # 16,72 € against the 20,90 € crossed out
     assert offer.status is Status.AVAILABLE
     assert offer.isbns_found == (WOOK_ISBN,)
     assert offer.link == "https://www.wook.pt/livro/x"
@@ -59,6 +59,7 @@ def test_wook_sold_out_book_is_unavailable_even_though_the_price_is_shown(wook, 
     assert offer.title_found == title and offer.isbns_found == (isbn,)
     assert offer.status is Status.UNAVAILABLE
     assert offer.price == price                  # the listed price is kept, as for any other store
+    assert offer.discount == 20                  # and so is its crossed out price
 
 
 @pytest.mark.parametrize("name", [n for n, *_ in WOOK_SOLD_OUT])
@@ -108,12 +109,13 @@ def test_wook_results(wook, fixture_soup):
         "Alvorada Vermelha", "A Estrela do Amanhecer", "O Filho Dourado", "Alvorada Vermelha",
     ]
     assert all("/ebook/" not in o.link for o in offers)
-    first, filho = offers[0], offers[2]
+    first, estrela, filho = offers[0], offers[1], offers[2]
     assert first.author_found == "Pierce Brown"
-    assert first.price == 16.72 and first.on_sale is True and first.status is Status.AVAILABLE
+    assert first.price == 16.72 and first.discount == 20 and first.status is Status.AVAILABLE
+    assert estrela.price == 18.32 and estrela.discount == 20
     assert first.link == "https://www.wook.pt/livro/alvorada-vermelha-pierce-brown/32925343"
-    assert filho.on_sale is False
     assert filho.status is Status.UNAVAILABLE and filho.price is None      # only marketplace sellers have it
+    assert filho.discount is None                                          # no Wook price, so no discount
 
 
 def test_wook_card_without_a_price_is_unavailable(wook, fixture_soup):
@@ -122,7 +124,37 @@ def test_wook_card_without_a_price_is_unavailable(wook, fixture_soup):
 
     offer = wook._parse_card(card)
 
-    assert offer.price is None and offer.status is Status.UNAVAILABLE
+    assert offer.price is None and offer.status is Status.UNAVAILABLE and offer.discount is None
+
+
+def test_wook_card_without_a_crossed_out_price_is_at_its_normal_price(wook, fixture_soup):
+    card = wook._find_cards(fixture_soup("wook", "results"))[0]
+    card.find("span", class_="pvp").find("s").decompose()
+
+    assert wook._parse_card(card).discount == 0
+
+
+def test_wook_card_with_an_unreadable_crossed_out_price_has_an_unknown_discount(wook, fixture_soup):
+    card = wook._find_cards(fixture_soup("wook", "results"))[0]
+    card.find("span", class_="pvp").find("s").string = "desconto"
+
+    assert wook._parse_card(card).discount is None
+
+
+def test_wook_product_page_without_a_crossed_out_price_is_at_its_normal_price(wook, fixture_soup):
+    soup = fixture_soup("wook", "product")
+    for crossed_out in soup.find_all("s", class_="text-red"):
+        crossed_out.decompose()
+
+    assert wook._parse_product_page(soup, "https://www.wook.pt/livro/x").discount == 0
+
+
+def test_wook_product_page_with_an_unreadable_crossed_out_price_has_an_unknown_discount(wook, fixture_soup):
+    soup = fixture_soup("wook", "product")
+    for crossed_out in soup.find_all("s", class_="text-red"):
+        crossed_out.string = "preço de capa"
+
+    assert wook._parse_product_page(soup, "https://www.wook.pt/livro/x").discount is None
 
 
 # The stock line of a results card says what the card is about: "EM STOCK" (Wook has it), "ESGOTADO OU NÃO
@@ -145,6 +177,7 @@ def test_wook_sold_out_card_is_unavailable_and_keeps_the_wook_price(wook, fixtur
     offer = wook._parse_card(card)
 
     assert (offer.title_found, offer.status, offer.price) == ("Belos Cavalos", Status.UNAVAILABLE, 17.6)
+    assert offer.discount is None                # a sold-out card does not show the crossed out price: unknown, not 0%
 
 
 @pytest.mark.parametrize("page, index", [
@@ -157,16 +190,17 @@ def test_wook_card_only_in_the_marketplace_is_unavailable_without_a_price(wook, 
     offer = wook._parse_card(card)
 
     assert offer.status is Status.UNAVAILABLE and offer.price is None       # the price shown is a seller's
+    assert offer.discount is None
 
 
-@pytest.mark.parametrize("stock_line, status, price", [
-    ("EM STOCK", Status.AVAILABLE, 16.72),
-    ("ESGOTADO OU NÃO DISPONÍVEL", Status.UNAVAILABLE, 16.72),
-    ("DISPONÍVEL", Status.UNAVAILABLE, None),
-    ("Disponível em 3 dias", Status.AVAILABLE, 16.72),          # any other wording is left as a book Wook has
-    (None, Status.AVAILABLE, 16.72),                            # no stock line at all: the price decides
+@pytest.mark.parametrize("stock_line, status, price, discount", [
+    ("EM STOCK", Status.AVAILABLE, 16.72, 20),
+    ("ESGOTADO OU NÃO DISPONÍVEL", Status.UNAVAILABLE, 16.72, None),
+    ("DISPONÍVEL", Status.UNAVAILABLE, None, None),
+    ("Disponível em 3 dias", Status.AVAILABLE, 16.72, 20),      # any other wording is left as a book Wook has
+    (None, Status.AVAILABLE, 16.72, 20),                        # no stock line at all: the price decides
 ])
-def test_wook_card_stock_line_decides(wook, fixture_soup, stock_line, status, price):
+def test_wook_card_stock_line_decides(wook, fixture_soup, stock_line, status, price, discount):
     card = wook._find_cards(fixture_soup("wook", "results"))[0]
     line = card.find("div", class_="availability")
     if stock_line is None:
@@ -176,7 +210,7 @@ def test_wook_card_stock_line_decides(wook, fixture_soup, stock_line, status, pr
 
     offer = wook._parse_card(card)
 
-    assert (offer.status, offer.price) == (status, price)
+    assert (offer.status, offer.price, offer.discount) == (status, price, discount)
 
 
 def test_wook_results_skip_audiobooks_too(wook, fixture_html):
@@ -279,7 +313,7 @@ def test_bertrand_product_page(bertrand, fixture_soup):
 
     assert (offer.title_found, offer.author_found) == ("Meridiano de Sangue", "Cormac McCarthy")
     assert offer.price == 16.0 and offer.pages == 352
-    assert offer.on_sale is True and offer.status is Status.AVAILABLE
+    assert offer.discount == 20 and offer.status is Status.AVAILABLE      # 16,00 € against 20,00 €
     assert offer.isbns_found == (BERTRAND_ISBN,)
 
 
@@ -300,10 +334,30 @@ def test_bertrand_results(bertrand, fixture_soup):
 
     assert len(cards) == 2
     assert (first.title_found, first.author_found) == ("Meridiano de Sangue", "Cormac McCarthy")
-    assert first.price == 16.0 and first.on_sale is True and first.status is Status.AVAILABLE
+    assert first.price == 16.0 and first.discount == 20 and first.status is Status.AVAILABLE
     assert first.link == "https://www.bertrand.pt/livro/meridiano-de-sangue-cormac-mccarthy/10017507"
     assert second.title_found == "Meridiano de Sangue ou o Crepúsculo Vermelho no Oeste"
-    assert second.price == 16.15 and second.on_sale is True and second.status is Status.UNAVAILABLE
+    assert second.price == 16.15 and second.discount == 20 and second.status is Status.UNAVAILABLE      # 16,15 / 20,19
+
+
+def test_bertrand_without_a_crossed_out_price_is_at_its_normal_price(bertrand, fixture_soup):
+    soup = fixture_soup("bertrand", "product")
+    soup.find("span", class_="old").decompose()
+    card = bertrand._find_cards(fixture_soup("bertrand", "results"))[0]
+    card.find("span", class_="pch__price-old").decompose()
+
+    assert bertrand._parse_product_page(soup, "https://www.bertrand.pt/livro/x").discount == 0
+    assert bertrand._parse_card(card).discount == 0
+
+
+def test_bertrand_with_an_unreadable_crossed_out_price_has_an_unknown_discount(bertrand, fixture_soup):
+    soup = fixture_soup("bertrand", "product")
+    soup.find("span", class_="old").string = "antes"
+    card = bertrand._find_cards(fixture_soup("bertrand", "results"))[0]
+    card.find("span", class_="pch__price-old").string = "antes"
+
+    assert bertrand._parse_product_page(soup, "https://www.bertrand.pt/livro/x").discount is None
+    assert bertrand._parse_card(card).discount is None
 
 
 def test_bertrand_search_without_results(bertrand, fixture_soup):
@@ -350,7 +404,7 @@ def test_almedina_product_page(almedina, fixture_soup):
 
     assert (offer.title_found, offer.author_found) == ("Alvorada Vermelha - Livro 1", "Pierce Brown")
     assert offer.price == 18.82 and offer.pages == 400       # pages come from the details table
-    assert offer.on_sale is True and offer.status is Status.AVAILABLE
+    assert offer.discount == 10 and offer.status is Status.AVAILABLE      # 18,82 € against 20,90 € (9.95%)
     assert offer.isbns_found == (ALMEDINA_ISBN,)
 
 
@@ -364,6 +418,26 @@ def test_almedina_product_page_out_of_stock(almedina, fixture_soup):
     offer = almedina._parse_product_page(soup, "https://www.almedina.net/x.html")
 
     assert offer.status is Status.UNAVAILABLE
+
+
+def test_almedina_without_an_old_price_is_at_its_normal_price(almedina, fixture_soup):
+    soup = fixture_soup("almedina", "product")
+    soup.find("div", class_="product-info-main").find("span", class_="old-price").decompose()
+    card = almedina._find_cards(fixture_soup("almedina", "results"))[0]
+    card.find("span", class_="old-price").decompose()
+
+    assert almedina._parse_product_page(soup, "https://www.almedina.net/x.html").discount == 0
+    assert almedina._parse_card(card).discount == 0
+
+
+def test_almedina_with_an_unreadable_old_price_has_an_unknown_discount(almedina, fixture_soup):
+    soup = fixture_soup("almedina", "product")
+    soup.find("div", class_="product-info-main").find("span", class_="old-price").find("span", class_="price").string = "?"
+    card = almedina._find_cards(fixture_soup("almedina", "results"))[0]
+    card.find("span", class_="old-price").string = "Preço Normal"       # the box is there, the price is not
+
+    assert almedina._parse_product_page(soup, "https://www.almedina.net/x.html").discount is None
+    assert almedina._parse_card(card).discount is None
 
 
 def test_almedina_tells_product_pages_from_results_pages(almedina, fixture_soup):
@@ -384,7 +458,8 @@ def test_almedina_results(almedina, fixture_soup):
     ]
     assert {o.author_found for o in offers} == {"Pierce Brown"}
     assert [o.price for o in offers] == [20.61, 18.82, 18.82]
-    assert all(o.on_sale is True and o.status is Status.AVAILABLE for o in offers)
+    assert [o.discount for o in offers] == [10, 10, 10]                   # 20,61 / 22,90 and 18,82 / 20,90
+    assert all(o.status is Status.AVAILABLE for o in offers)
     assert offers[1].link == "https://www.almedina.net/alvorada-vermelha-1766023266.html"
 
 
@@ -477,7 +552,7 @@ def test_fnac_product_page(fnac, fixture_soup):
 
     assert (offer.title_found, offer.author_found) == ("Filhos de Duna", "Frank Herbert")
     assert offer.price == 22.0 and offer.pages == 492
-    assert offer.on_sale is False and offer.status is Status.AVAILABLE
+    assert offer.discount == 0 and offer.status is Status.AVAILABLE       # nothing crossed out
     assert offer.isbns_found == (FNAC_ISBN,)
 
 
@@ -492,7 +567,7 @@ def test_fnac_results(fnac, fixture_soup):
     assert None not in offers[:5]
     first, dune, imperador = offers[0], offers[2], offers[3]
     assert (first.title_found, first.author_found) == ("Filhos de Duna", "Frank Herbert")
-    assert first.price == 22.0 and first.on_sale is False and first.status is Status.AVAILABLE
+    assert first.price == 22.0 and first.discount == 0 and first.status is Status.AVAILABLE
     assert first.link == "https://www.fnac.pt/Filhos-de-Duna-Frank-Herbert/a10085158"
     assert dune.title_found == "Dune" and dune.price == 14.29
     assert imperador.author_found == "Frank Herbert e Elsa T. S. Vieira"      # two authors
@@ -504,10 +579,59 @@ def test_fnac_results_skip_ebooks_marketplace_and_second_hand_sub_offers(fnac):
 
     assert len(cards) == 2
     assert (first.title_found, first.author_found) == ("Livro Um", "Ana Exemplo")
-    assert first.price == 12.5 and first.on_sale is True and first.status is Status.AVAILABLE
+    assert first.price == 12.5 and first.discount == 17 and first.status is Status.AVAILABLE     # 12,50 / 15,00
     assert first.link == "https://www.fnac.pt/a1/Livro-Um"
     assert second.author_found == "Rui Exemplo"               # author as plain text, without a link
     assert second.price == 9.99 and second.status is Status.UNAVAILABLE      # no "add to cart" button
+    assert second.discount == 0                                              # nothing crossed out
+
+
+def active_price_box(soup):
+    return next(box for box in soup.find_all("div", class_="f-faPriceBox__radioWrapper") if box.find(class_="checked"))
+
+
+def test_fnac_product_page_with_a_crossed_out_price(fnac, fixture_soup):
+    soup = fixture_soup("fnac", "product")
+    active_price_box(soup).append(make_soup('<strong class="f-faPriceBox__price--striked">25 €</strong>').strong)
+
+    offer = fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x")
+
+    assert offer.price == 22.0 and offer.discount == 12                    # 22 / 25
+
+
+def test_fnac_ignores_a_crossed_out_price_of_the_offer_that_is_not_selected(fnac, fixture_soup):
+    """The member price (Preço Aderente) is another offer: it does not change the price of the standard one."""
+    soup = fixture_soup("fnac", "product")
+    member_box = next(b for b in soup.find_all("div", class_="f-faPriceBox__radioWrapper") if not b.find(class_="checked"))
+    member_box.append(make_soup('<strong class="f-faPriceBox__price--striked">25 €</strong>').strong)
+
+    assert fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x").discount == 0
+
+
+def test_fnac_with_an_unreadable_crossed_out_price_has_an_unknown_discount(fnac, fixture_soup):
+    soup = fixture_soup("fnac", "product")
+    active_price_box(soup).append(make_soup('<strong class="f-faPriceBox__price--striked">antes</strong>').strong)
+
+    assert fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x").discount is None
+
+
+def test_fnac_page_without_price_boxes_looks_for_a_crossed_out_price_anywhere(fnac, fixture_soup):
+    soup = fixture_soup("fnac", "product")
+    for box in soup.find_all("div", class_="f-faPriceBox__radioWrapper"):
+        box.decompose()
+    assert fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x").discount == 0       # nothing crossed out
+
+    soup.body.append(make_soup('<strong class="f-faPriceBox__price--striked">25 €</strong>').strong)
+
+    assert fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x").discount == 12
+
+
+def test_fnac_member_discount_label_is_not_a_discount_of_the_price_we_report(fnac, fixture_soup):
+    """"10% Desconto Aderente" belongs to the member price; the Price column is the standard one."""
+    soup = fixture_soup("fnac", "product")
+    assert "Desconto Aderente" in soup.get_text(), "Fnac changed the member discount label"
+
+    assert fnac._parse_product_page(soup, "https://www.fnac.pt/a1/x").discount == 0
 
 
 def test_fnac_search_without_results(fnac, fixture_soup):

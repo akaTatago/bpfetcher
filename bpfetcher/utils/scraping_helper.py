@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import re
 import threading
@@ -154,6 +155,30 @@ def clean_price(element_or_text):
         return float(text)
     except ValueError:
         return None
+
+
+def percent_off(price, old_price):
+    """How much cheaper `price` is than `old_price`, in whole percent (a half rounds up).
+    0 when there is no old price, or it is not higher than the price."""
+    if not old_price or old_price <= price:
+        return 0
+    return math.floor(round((old_price - price) * 100 / old_price, 6) + 0.5)
+
+
+def discount_percent(price, old_price_tag):
+    """The discount of a book, in whole percent, from its price and the tag that shows the old (struck
+    through) price, or None if the page has no such tag.
+
+    0 for a book at its normal price; None when it cannot be told: no price, or an old price that is
+    there but cannot be read (better an empty cell than a wrong 0%)."""
+    if price is None:
+        return None
+    if old_price_tag is None:
+        return 0
+    old_price = clean_price(old_price_tag)
+    if old_price is None:
+        return None
+    return percent_off(price, old_price)
 
 
 def parse_int(value):

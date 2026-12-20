@@ -42,11 +42,19 @@ def test_from_jsonld():
 
 
 def test_to_row_has_the_documented_columns_and_hides_internal_fields():
-    row = BookOffer("Wook", "A", "X", price=12.5, pages=312, on_sale=True,
+    row = BookOffer("Wook", "A", "X", price=12.5, pages=312, discount=20,
                     status=Status.AVAILABLE, link="https://x", isbns_found=(ISBN,)).to_row()
 
-    assert list(row) == ["Store", "Title Found", "Author Found", "Status", "Price", "Pages", "On Sale", "Link"]
-    assert row["Status"] == "Available" and row["On Sale"] == "Yes"
+    assert list(row) == ["Store", "Title Found", "Author Found", "Status", "Price", "Pages", "Discount", "Link"]
+    assert row["Status"] == "Available" and row["Discount"] == "20%"
+
+
+def test_discount_column_says_zero_percent_for_a_normal_price():
+    assert BookOffer("Wook", price=12.5, discount=0).to_row()["Discount"] == "0%"
+
+
+def test_discount_column_is_empty_when_the_discount_is_unknown():
+    assert BookOffer("Wook", price=12.5).to_row()["Discount"] is None
 
 
 @pytest.mark.parametrize("status", [Status.BLOCKED, Status.ERROR, Status.SKIPPED, Status.NOT_FOUND])
@@ -54,7 +62,7 @@ def test_missing_offer_says_why(status):
     row = BookOffer.missing("Fnac", status).to_row()
 
     assert row["Store"] == "Fnac" and row["Status"] == status.value
-    assert row["Price"] is None and row["On Sale"] == "No"
+    assert row["Price"] is None and row["Discount"] is None
 
 
 def test_status_from_bool():

@@ -26,7 +26,7 @@ class BookOffer:
     author_found: str = ""
     price: Optional[float] = None
     pages: Optional[int] = None
-    on_sale: bool = False
+    discount: Optional[int] = None      # % off the old price: 0 at the normal price, None when unknown
     status: Status = Status.UNAVAILABLE
     link: str = ""
     isbns_found: tuple = ()   # ISBNs the store page declares; only used to check it is the book we asked for
@@ -69,6 +69,6 @@ class BookOffer:
             "Status": self.status.value,
             "Price": self.price,
             "Pages": self.pages,
-            "On Sale": "Yes" if self.on_sale else "No",
+            "Discount": None if self.discount is None else f"{self.discount}%",
             "Link": self.link,
         }

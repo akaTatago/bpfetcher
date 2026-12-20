@@ -7,7 +7,7 @@ from patchright.sync_api import sync_playwright
 from .base_scraper import BaseScraper
 from bpfetcher.models import BookOffer, Status
 from bpfetcher.utils.scraping_helper import (
-    clean_text, clean_price, normalize_isbn,
+    clean_text, clean_price, discount_percent, normalize_isbn,
     is_available, join_authors, parse_jsonld_product, parse_offer, parse_int
 )
 from bpfetcher.errors import BlockedError, NetworkError, ScraperError
@@ -155,13 +155,12 @@ class FnacScraper(BaseScraper):
                 active_offer = wrapper
                 break
 
-        if active_offer:
-            offer.on_sale = bool(
-                active_offer.find("strong", class_="f-faPriceBox__price--striked")
-                or active_offer.find(class_="f-faPriceBox__stimuliOpcLabel")
-            )
-        else:
-            offer.on_sale = bool(soup.find("strong", class_="f-faPriceBox__price--striked"))
+        # The price we report is the one of the selected offer (the standard one, unless a member is logged in),
+        # so its crossed out price is the one that counts. The "10% Desconto Aderente" label belongs to the
+        # member offer: it is not a discount of the price in the Price column.
+        offer.discount = discount_percent(
+            offer.price, (active_offer or soup).find("strong", class_="f-faPriceBox__price--striked")
+        )
 
         if not offer.pages:
             for item in soup.find_all("dl", class_="f-productProperties__item"):
@@ -220,7 +219,7 @@ class FnacScraper(BaseScraper):
             title_found=clean_text(title_tag),
             author_found=author_found,
             price=price,
-            on_sale=bool(card.find(class_="oldPrice")),
+            discount=discount_percent(price, card.find(class_="oldPrice")),
             status=Status.from_bool(price and card.find("button", class_="js-ProductBuy-add")),
             link=self.absolute_url(self._card_link(card))
         )

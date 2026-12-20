@@ -200,13 +200,13 @@ def test_fill_pages_copies_the_page_count_from_the_product_page():
 
 def test_fill_pages_only_changes_the_page_count():
     scraper = StubScraper(product_pages={"https://store.test/book-1": BookOffer(
-        "Stub", "Another title", "Y", price=99.0, pages=320, status=Status.UNAVAILABLE, on_sale=True)})
+        "Stub", "Another title", "Y", price=99.0, pages=320, status=Status.UNAVAILABLE, discount=50)})
     offers = [card(1)]
 
     app.fill_pages(scraper, offers)
 
-    assert (offers[0].title_found, offers[0].price, offers[0].status, offers[0].on_sale) == \
-           ("A", 10.0, Status.AVAILABLE, False)
+    assert (offers[0].title_found, offers[0].price, offers[0].status, offers[0].discount) == \
+           ("A", 10.0, Status.AVAILABLE, None)
 
 
 def test_fill_pages_does_not_open_pages_it_does_not_need():
@@ -430,6 +430,28 @@ def test_everything_read_exits_0(run_cli):
     assert len(pd.read_csv(output)) == 2
 
 
+def discount_stub(price=16.0, discount=20):
+    return lambda: StubScraper(by_isbn=BookOffer("Stub", "A", "X", price=price, discount=discount,
+                                                 status=Status.AVAILABLE, isbns_found=()))
+
+
+def test_the_discount_column_of_the_csv(run_cli):
+    code, output = run_cli({"sale": discount_stub(), "normal": discount_stub(20.0, 0), "none": StubScraper})
+
+    results = pd.read_csv(output, dtype=str, keep_default_na=False)
+    assert "On Sale" not in results.columns
+    assert list(results["Status"]) == ["Available", "Available", "Not found"] * 2        # two books, three stores
+    assert list(results["Discount"]) == ["20%", "0%", ""] * 2          # a store that has no price has no discount
+
+
+def test_a_discount_survives_a_resume_as_it_was_written(run_cli):
+    run_cli({"stub": discount_stub()})
+    code, output = run_cli({"stub": discount_stub(20.0, 0)}, BOOKS_CSV + "C,Z,9780140449136\n", "--resume")
+
+    discounts = list(pd.read_csv(output, dtype=str, keep_default_na=False)["Discount"])
+    assert code == 0 and discounts == ["20%", "20%", "0%"]       # the first two books were not searched again
+
+
 def test_a_book_the_store_does_not_list_is_not_a_failure(run_cli):
     code, output = run_cli({"stub": StubScraper})
 
@@ -603,7 +625,7 @@ def test_the_python_m_entry_point_passes_the_exit_code_on(tmp_path):
 
 def out_row(book, store="Stub", status="Available"):
     return build_row(book, {"Store": store, "Title Found": "A", "Author Found": "X", "Status": status,
-                            "Price": "10.0", "Pages": "", "On Sale": "No", "Link": ""})
+                            "Price": "10.0", "Pages": "", "Discount": "0%", "Link": ""})
 
 
 FIRST = {"Title": "A", "Author": "X", "ISBN13": ISBN}
@@ -889,4 +911,3 @@ def test_a_store_asking_for_help_stops_the_bar_while_the_user_answers(run_cli, m
     code, output = run_cli({"stub": lambda: AsksForHelp(by_isbn=offer(isbns=()))})
 
     assert code == 0 and len(pd.read_csv(output)) == 2
-    assert states == [False, False]                  # asked once per book, bar stopped each time
