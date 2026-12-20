@@ -125,11 +125,7 @@ Without `--resume`, an existing output file is **overwritten** (a warning is pri
 | `3`   | Finished and saved, but some books could not be checked (`Blocked`, `Error` or `Skipped` rows) or a store did not start |
 | `130` | Interrupted with `Ctrl+C` (the results so far are saved)                                                          |
 
-A book that a store reads correctly and does not list (`Not found`) is not a failure. In a script:
-
-```bash
-bpfetcher books.csv --no-interactive || echo "exit code $? (3 = saved, but some stores could not be read)"
-```
+A book that a store reads correctly and does not list (`Not found`) is not a failure.
 
 <br />
 
